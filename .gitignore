@@ -1,0 +1,25 @@
+/target
+
+# 安装包编译产物（ISCC 输出）
+installer/output/
+/installer.zip
+
+# 本地工具目录与设计素材（不入库）
+.zcode/
+.learnings/
+ChatGPT Image *.png
+
+# 验证截图（仓库根目录，不入库）
+/*.png
+
+# 本地会话附件、配置和签名材料
+/.codem-attachments/
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.pem
+*.cer
+*.pdb

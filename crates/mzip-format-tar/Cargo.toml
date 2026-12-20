@@ -1,0 +1,24 @@
+[package]
+name = "mzip-format-tar"
+version = "0.1.0"
+description = "mzip 的 TAR 与 GZ/BZ2/XZ 后端：纯 Rust，零 C 依赖"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mzip-core.workspace = true
+tar.workspace = true
+flate2.workspace = true
+bzip2.workspace = true
+lzma-rs.workspace = true
+lzma-rust2 = { version = "0.21", default-features = false, features = ["std", "xz", "encoder"] }
+tempfile.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+flate2.workspace = true
+tar.workspace = true
+
+[lints]
+workspace = true

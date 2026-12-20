@@ -1,0 +1,25 @@
+[package]
+name = "mzip-cli"
+version = "0.1.0"
+description = "mzip 启动参数与右键操作统一入口"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mzip-core.workspace = true
+mzip-platform.workspace = true
+mzip-format-zip.workspace = true
+mzip-format-7z.workspace = true
+mzip-format-tar.workspace = true
+mzip-format-readonly.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "mzip"
+path = "src/main.rs"
+
+[lints]
+workspace = true

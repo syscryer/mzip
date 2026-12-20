@@ -1,0 +1,32 @@
+[package]
+name = "mzip-ui"
+version = "0.1.0"
+description = "mzip 的 GPUI 桌面界面"
+default-run = "mzip-ui"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.96"
+build = "build.rs"
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "1"
+mzip-core.workspace = true
+mzip-format-7z.workspace = true
+mzip-format-tar.workspace = true
+mzip-format-readonly.workspace = true
+mzip-format-zip.workspace = true
+mzip-platform.workspace = true
+rfd = "0.17.2"
+tempfile.workspace = true
+trash = "5.2.9"
+raw-window-handle = "0.6"
+
+[lints]
+workspace = true
+
+[target."cfg(windows)".build-dependencies]
+winresource = { version = "=0.1.17", default-features = false }

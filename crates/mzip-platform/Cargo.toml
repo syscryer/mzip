@@ -1,0 +1,35 @@
+[package]
+name = "mzip-platform"
+version = "0.1.0"
+description = "mzip 的系统平台集成：右键菜单、文件关联与安装卸载注册"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mzip-core.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+# config 模块单测经临时目录重定向读写（workspace 已有版本，不新增锁文件条目）
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+windows = { version = "0.62", features = [
+  "Win32_System_Com", "Win32_System_Ole", "Win32_UI_Shell_Common", "Win32_UI_Input_KeyboardAndMouse"
+] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_Com", # desktop 模块释放 SHGetKnownFolderPath 的返回串
+  "Win32_System_LibraryLoader", # window 模块测试取当前模块 hInstance
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Storage_FileSystem",
+  "Win32_Storage_Packaging_Appx",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi", # fileicon 模块 HICON → RGBA8 位图转换
+] }
+
+[lints]
+workspace = true

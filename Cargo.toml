@@ -1,0 +1,32 @@
+[workspace]
+# crates 目录下的核心、格式、界面、平台和 CLI 模块自动加入工作区。
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+mzip-core = { path = "crates/mzip-core" }
+mzip-platform = { path = "crates/mzip-platform" }
+mzip-format-zip = { path = "crates/mzip-format-zip" }
+mzip-format-7z = { path = "crates/mzip-format-7z" }
+mzip-format-readonly = { path = "crates/mzip-format-readonly" }
+mzip-format-tar = { path = "crates/mzip-format-tar" }
+tempfile = "3"
+zip = { version = "8.6", default-features = false, features = ["deflate", "aes-crypto"] }
+sevenz-rust2 = { version = "0.23" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tar = { version = "0.4", default-features = false }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+lzma-rs = "0.3"
+bzip2 = "0.6"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"

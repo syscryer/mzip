@@ -1,0 +1,18 @@
+[package]
+name = "mzip-core"
+version = "0.1.0"
+description = "mzip 与格式无关的任务、条目、进度、取消和错误模型"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+filetime = "0.2.25"
+tempfile.workspace = true
+sha2 = "0.10"
+md-5 = "0.10"
+blake3 = { version = "1", features = ["pure"] }
+crc32fast = "1"

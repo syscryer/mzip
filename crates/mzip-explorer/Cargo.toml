@@ -1,0 +1,32 @@
+[package]
+name = "mzip-explorer"
+version = "0.1.0"
+description = "mzip Windows 11 资源管理器右键菜单扩展（IExplorerCommand，稀疏包注册）"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "mzip_explorer"
+crate-type = ["cdylib"]
+
+[dependencies]
+mzip-platform.workspace = true
+mzip-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# implement 宏由 windows::core 无条件重导出，无需单独 feature。
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_UI_Shell",
+] }
+# implement 宏展开引用 windows_core 路径，需要直接依赖提供 crate 名。
+windows-core = "0.62"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "=0.1.17", default-features = false }
+
+[lints]
+workspace = true

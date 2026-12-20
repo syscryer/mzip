@@ -1,0 +1,22 @@
+[package]
+name = "mzip-format-readonly"
+version = "0.1.0"
+description = "mzip 的 ISO/UDF 和 RAR 只读后端"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.96"
+
+[dependencies]
+mzip-core.workspace = true
+tempfile.workspace = true
+libmkiso = { version = "0.1.5", default-features = false }
+rar-reader = "0.1.0"
+rar-rs = "0.23"
+same-file = "1"
+
+[dev-dependencies]
+crc32fast = "1"
+libmkiso = "0.1.5"
+
+[lints]
+workspace = true
