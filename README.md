@@ -4,13 +4,13 @@
 
 # mzip
 
-**Windows 本地压缩与归档管理工具**
+**本地压缩与归档管理工具 · Windows / macOS / Linux**
 
-[快速开始](#快速开始) · [格式支持](#格式支持) · [命令行示例](#命令行示例) · [安装与签名](installer/README.md) · [许可证](#许可证)
+[快速开始](#快速开始) · [格式支持](#格式支持) · [命令行示例](#命令行示例) · [跨平台发布](docs/发布流程.md) · [Windows 签名](installer/README.md) · [许可证](#许可证)
 
 </div>
 
-mzip 是一款面向 Windows 的本地压缩工具，提供 GPUI 桌面界面、命令行和资源管理器右键菜单。压缩和解压由程序内置的 Rust 后端完成，无需安装其他压缩软件。
+mzip 提供 GPUI 桌面界面和命令行工具，Windows 版还支持资源管理器右键菜单。压缩和解压由程序内置的 Rust 后端完成，无需安装其他压缩软件。
 
 ## 主要功能
 
@@ -32,6 +32,10 @@ mzip 是一款面向 Windows 的本地压缩工具，提供 GPUI 桌面界面、
 
 ## 快速开始
 
+[GitHub Releases](https://github.com/syscryer/mzip/releases) 提供已发布的版本。Windows x64 可选安装包或便携 ZIP，macOS Apple 芯片版可选 DMG 或应用 ZIP，Linux x64 可选 DEB 或 tar.gz。macOS 和 Linux 目前为实验性支持。安装方法、签名状态和校验步骤见[发布流程](docs/发布流程.md)。
+
+### 从源码运行 Windows 版
+
 在 Windows x64 安装 Rust 1.96 或更高版本的 MSVC 工具链、Visual Studio C++ 生成工具及 Windows SDK。打开 PowerShell，克隆仓库后启动桌面版。已有源码时，在项目根目录执行最后一条命令。
 
 ```powershell
@@ -49,7 +53,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File installer\build-release.
 .\target\release\mzip-ui.exe
 ```
 
-制作安装器另需 Inno Setup 6 和代码签名证书。开发用自签名证书仅适用于配置了信任的测试机。参见[签名、安装和系统集成](installer/README.md)。
+制作 Windows 安装包另需 Inno Setup 6。包含 Windows 11 新版右键菜单的完整安装包还需代码签名证书。开发用自签名证书仅适用于配置了信任的测试机。参见[签名、安装和系统集成](installer/README.md)。
 
 ## 命令行示例
 
@@ -68,7 +72,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File installer\build-release.
 cargo test --workspace --locked
 ```
 
-反馈问题时请说明 Windows 版本、归档格式、复现步骤和预期结果。请用虚构文件复现，去除截图和日志中的客户标识、个人路径及凭据。不要上传真实客户归档或密码。
+macOS 和 Linux 测试时请在命令末尾加上 `--exclude mzip-explorer`，跳过 Windows 资源管理器扩展。
+
+反馈问题时请说明操作系统版本、CPU 架构、归档格式、复现步骤和预期结果。请用虚构文件复现，去除截图和日志中的客户标识、个人路径及凭据。不要上传真实客户归档或密码。
 
 ## 许可证
 

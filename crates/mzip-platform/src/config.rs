@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn extract_temp_base_resolves_modes_and_legacy_defaults() {
-        let archive = Path::new(r"D:\archives\sample.zip");
+        let archive = Path::new("archives/sample.zip");
         let config = AppConfig::default();
         assert_eq!(extract_temp_base(&config, archive), std::env::temp_dir());
 
@@ -384,7 +384,7 @@ mod tests {
         };
         assert_eq!(
             extract_temp_base(&current, archive),
-            PathBuf::from(r"D:\archives")
+            PathBuf::from("archives")
         );
 
         let custom = AppConfig {

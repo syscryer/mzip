@@ -50,7 +50,9 @@ UninstallDisplayIcon={app}\mzip.ico
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: unchecked
 Name: "classicmenu"; Description: "启用经典资源管理器右键菜单"; GroupDescription: "系统集成："; Flags: checkedonce
 Name: "associations"; Description: "注册压缩格式的“打开方式”"; GroupDescription: "系统集成："; Flags: checkedonce
+#ifndef MzipClassicOnly
 Name: "win11menu"; Description: "启用 Windows 11 新版级联右键菜单（需要可信签名）"; GroupDescription: "系统集成："; Flags: unchecked; Check: not IsAdminInstallMode
+#endif
 
 [Files]
 Source: "..\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
@@ -59,10 +61,14 @@ Source: "..\crates\mzip-ui\assets\icons\LICENSE-Lucide.txt"; DestDir: "{app}"; F
 Source: "format-notices.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\mzip-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\mzip.exe"; DestDir: "{app}"; Flags: ignoreversion
+#ifndef MzipClassicOnly
 Source: "{#BinDir}\mzip_explorer.dll"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 Source: "mzip.ico"; DestDir: "{app}"; Flags: ignoreversion
+#ifndef MzipClassicOnly
 Source: "{#ScriptDir}\package.ps1"; DestDir: "{app}\explorer"; Flags: ignoreversion
 Source: "{#PackageDir}\mzip.sparse.msix"; DestDir: "{app}\explorer"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{autodesktop}\mzip"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\mzip.ico"; Tasks: desktopicon
@@ -71,10 +77,14 @@ Name: "{group}\mzip"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\mzip
 [Run]
 Filename: "{app}\{#CliExeName}"; Parameters: "platform register-menu{code:ScopeFlag}"; StatusMsg: "正在注册 mzip 右键菜单..."; Flags: runhidden waituntilterminated; Tasks: classicmenu
 Filename: "{app}\{#CliExeName}"; Parameters: "platform register-associate{code:ScopeFlag} {#ArchiveExtensions}"; StatusMsg: "正在注册 mzip 文件关联..."; Flags: runhidden waituntilterminated; Tasks: associations
+#ifndef MzipClassicOnly
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\explorer\package.ps1"" -Command register -ExternalLocation ""{app}"" -PackagePath ""{app}\explorer\mzip.sparse.msix"""; StatusMsg: "正在注册 Windows 11 新版右键菜单..."; Flags: runhidden waituntilterminated; Tasks: win11menu
+#endif
 
 [UninstallRun]
+#ifndef MzipClassicOnly
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\explorer\package.ps1"" -Command unregister"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "mzip-unregister-win11"
+#endif
 Filename: "{app}\{#CliExeName}"; Parameters: "platform unregister-all{code:ScopeFlag}"; Flags: runhidden waituntilterminated; RunOnceId: "mzip-unregister-all"
 
 [UninstallDelete]

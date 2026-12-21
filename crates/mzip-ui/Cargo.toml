@@ -25,6 +25,13 @@ tempfile.workspace = true
 trash = "5.2.9"
 raw-window-handle = "0.6"
 
+# GPUI 默认关闭 Linux 的窗口后端。macOS 使用运行时 Metal 着色器。
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["x11", "wayland"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["runtime_shaders"] }
+
 [lints]
 workspace = true
 

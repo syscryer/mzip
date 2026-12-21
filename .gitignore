@@ -23,3 +23,6 @@ ChatGPT Image *.png
 *.pem
 *.cer
 *.pdb
+
+# GitHub Release 构建产物
+/release-assets/

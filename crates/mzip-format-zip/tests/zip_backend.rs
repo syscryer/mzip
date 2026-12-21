@@ -2434,34 +2434,36 @@ fn create_reports_growing_output_bytes_mid_run() {
 
 // ---------- 本地代码页（GBK）条目名兼容 ----------
 
-/// 用 PowerShell `Compress-Archive` 造 GBK 条目名、无 UTF-8 语言位的包
-/// （中文 Windows 上资源管理器「发送到 → 压缩文件夹」同款行为），
-/// 真实模拟外部工具产物，不手工拼 ZIP 字节。
-fn build_gbk_zip(path: &Path, name: &str, content: &[u8]) {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join(name);
-    std::fs::write(&input, content).unwrap();
-    let status = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            &format!(
-                "Compress-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-                input.display(),
-                path.display()
-            ),
-        ])
-        .status()
-        .expect("运行 PowerShell Compress-Archive");
-    assert!(status.success(), "Compress-Archive 执行失败");
-    assert!(path.is_file(), "压缩包未生成");
+/// 用等长的 ASCII 占位名生成不带 UTF-8 标志的 ZIP，再替换本地头和中央目录中的文件名。
+fn craft_legacy_zip(path: &Path, legacy: &[u8], content: &[u8]) {
+    let placeholder = "x".repeat(legacy.len());
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    writer
+        .start_file(&placeholder, SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(content).unwrap();
+    let mut data = writer.finish().unwrap().into_inner();
+    let offsets = data
+        .windows(legacy.len())
+        .enumerate()
+        .filter_map(|(pos, w)| (w == placeholder.as_bytes()).then_some(pos))
+        .collect::<Vec<_>>();
+    assert_eq!(offsets.len(), 2);
+    for offset in offsets {
+        data[offset..offset + legacy.len()].copy_from_slice(legacy);
+    }
+    fs::write(path, data).unwrap();
 }
 
 #[test]
 fn gbk_named_archive_lists_and_extracts_chinese() {
     let tmp = tempfile::tempdir().unwrap();
     let archive = tmp.path().join("gbk.zip");
-    build_gbk_zip(&archive, "中文条目.txt", b"GBK payload");
+    craft_legacy_zip(
+        &archive,
+        &encoding_rs::GBK.encode("中文条目.txt").0,
+        b"GBK payload",
+    );
     let entries = backend().list(&archive).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name, "中文条目.txt", "GBK 名应解码为中文");
@@ -2536,24 +2538,8 @@ fn legacy_names_roundtrip_from_raw_bytes_in_selection() {
     .enumerate()
     {
         let legacy = encoding.encode(name).0;
-        let placeholder = "x".repeat(legacy.len());
-        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        writer
-            .start_file(&placeholder, SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(b"payload").unwrap();
-        let mut data = writer.finish().unwrap().into_inner();
-        let offsets = data
-            .windows(legacy.len())
-            .enumerate()
-            .filter_map(|(pos, w)| (w == placeholder.as_bytes()).then_some(pos))
-            .collect::<Vec<_>>();
-        assert_eq!(offsets.len(), 2);
-        for offset in offsets {
-            data[offset..offset + legacy.len()].copy_from_slice(&legacy);
-        }
         let zip = tmp.path().join("old.zip");
-        fs::write(&zip, data).unwrap();
+        craft_legacy_zip(&zip, &legacy, b"payload");
         assert_eq!(backend().list(&zip).unwrap()[0].name, name);
         assert_ne!(
             backend().list_encoded(&zip, NameEncoding::Cp437).unwrap()[0].name,

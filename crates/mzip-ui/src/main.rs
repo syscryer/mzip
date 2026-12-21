@@ -44,6 +44,24 @@ fn row() -> Div {
 fn col() -> Div {
     div().flex().flex_col()
 }
+#[cfg(not(windows))]
+fn icon(code: &'static str) -> Div {
+    let symbol = match code {
+        "\u{e73e}" => "✓",
+        "\u{e72e}" => "🔒",
+        "\u{e70d}" => "⌄",
+        "\u{e70e}" => "⌃",
+        "\u{e80f}" => "⌂",
+        "\u{e7f4}" => "▣",
+        "\u{e896}" => "↓",
+        "\u{e8a5}" => "▤",
+        "\u{eb9f}" => "▧",
+        "\u{e8b7}" => "…",
+        _ => "",
+    };
+    row().text_size(unit(14.)).child(symbol)
+}
+#[cfg(windows)]
 fn icon(code: &'static str) -> Div {
     div()
         .font_family("Segoe MDL2 Assets")
@@ -86,6 +104,7 @@ fn button(
             cx.notify();
         }))
 }
+#[cfg(windows)]
 fn native_handle(window: &Window) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     if let Ok(h) = HasWindowHandle::window_handle(window)
@@ -101,6 +120,7 @@ struct Mzip {
     config: config::AppConfig,
     support: (bool, bool),
     applied: Option<(usize, bool)>,
+    #[cfg(windows)]
     hwnd: isize,
     user: PathBuf,
     desktop: PathBuf,
@@ -168,6 +188,7 @@ impl Mzip {
             config,
             support: mzip_platform::window::backdrop_support(),
             applied: None,
+            #[cfg(windows)]
             hwnd: native_handle(window),
             sidebar_dirs: mzip_platform::desktop::sidebar_dirs(&user),
             user,
@@ -286,7 +307,7 @@ impl Render for Mzip {
             self.applied = Some((self.p.material, c.dark));
         }
         w.set_rem_size(px(16. * theme::SCALES[self.p.zoom]));
-        let font = if self.p.font.is_empty() {
+        let font = if cfg!(windows) && self.p.font.is_empty() {
             "Microsoft YaHei UI".to_owned()
         } else {
             self.p.font.clone()
@@ -301,7 +322,7 @@ impl Render for Mzip {
             .relative()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .font_family(font)
+            .when(!font.is_empty(), |d| d.font_family(font))
             .text_size(unit(14.))
             .line_height(unit(21.))
             .text_color(c.ink)

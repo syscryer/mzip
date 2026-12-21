@@ -65,7 +65,7 @@ impl UiLauncher for SiblingUiLauncher {
         if !ui.is_file() {
             return Err(PlatformError::Io {
                 context: format!("找不到同目录界面程序：{}", ui.display()),
-                source: std::io::Error::new(std::io::ErrorKind::NotFound, "mzip-ui.exe 不存在"),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "缺少 mzip 界面程序"),
             });
         }
         std::process::Command::new(&ui)
@@ -84,10 +84,7 @@ impl UiLauncher for SiblingUiLauncher {
 }
 
 fn sibling_ui_path(cli_exe: &Path) -> PathBuf {
-    cli_exe
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("mzip-ui.exe")
+    cli_exe.with_file_name(format!("mzip-ui{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// 执行命令。
@@ -784,10 +781,13 @@ mod tests {
 
     #[test]
     fn installed_cli_resolves_sibling_ui_with_spaces() {
-        assert_eq!(
-            sibling_ui_path(Path::new(r"C:\Program Files\mzip\mzip.exe")),
-            PathBuf::from(r"C:\Program Files\mzip\mzip-ui.exe")
-        );
+        let dir = Path::new("App Folder").join("bin");
+        let (cli, ui) = if cfg!(windows) {
+            ("mzip.exe", "mzip-ui.exe")
+        } else {
+            ("mzip", "mzip-ui")
+        };
+        assert_eq!(sibling_ui_path(&dir.join(cli)), dir.join(ui));
     }
 
     #[test]

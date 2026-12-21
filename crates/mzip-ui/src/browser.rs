@@ -92,6 +92,7 @@ impl Mzip {
             }
         }
     }
+    #[cfg(windows)]
     pub fn drag_out(&mut self) {
         let t = self.tab();
         if t.selected.is_empty() {
