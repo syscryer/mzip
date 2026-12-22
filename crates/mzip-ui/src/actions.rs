@@ -662,7 +662,10 @@ impl Mzip {
             Ok(Done::Files(dir, paths, drag)) => {
                 self.temps.push(dir);
                 if drag {
+                    #[cfg(windows)]
                     self.copy_drag(&paths);
+                    #[cfg(unix)]
+                    self.finish_drag(paths, cx);
                 } else if let Some(path) = paths.first() {
                     if backend_for(path).is_some() {
                         self.open(path.clone(), true, cx);
@@ -748,13 +751,11 @@ impl Mzip {
             self.message = Some(format!("{title}\n{}{}", dest.display(), batch.details));
         }
     }
+    #[cfg(windows)]
     pub fn copy_drag(&mut self, paths: &[PathBuf]) {
-        #[cfg(windows)]
         if let Err(e) = mzip_platform::drag::copy_files(self.hwnd, paths) {
             self.message = Some(e.to_string());
         }
-        #[cfg(not(windows))]
-        let _ = paths;
     }
     pub fn open_external(&mut self, path: &Path) {
         if let Err(e) = mzip_platform::open_path_with_system_app(path) {

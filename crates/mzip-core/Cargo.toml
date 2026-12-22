@@ -1,6 +1,6 @@
 [package]
 name = "mzip-core"
-version = "0.1.0"
+version = "0.1.1"
 description = "mzip 与格式无关的任务、条目、进度、取消和错误模型"
 edition.workspace = true
 license.workspace = true

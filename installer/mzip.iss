@@ -7,7 +7,7 @@
 ;   powershell -NoProfile -ExecutionPolicy Bypass -File explorer\package.ps1 -Command sign
 
 #define AppName "mzip"
-#define AppVersion "0.1.0"
+#define AppVersion "0.1.1"
 #define AppPublisher "mzip project"
 #define AppExeName "mzip-ui.exe"
 #define CliExeName "mzip.exe"
@@ -97,4 +97,12 @@ begin
     Result := ' --machine'
   else
     Result := '';
+end;
+
+// Clear only the stale display name for this installation. Never change UserChoice.
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    RegDeleteValue(HKCU, 'Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache',
+      ExpandConstant('{app}\{#AppExeName}.FriendlyAppName'));
 end;

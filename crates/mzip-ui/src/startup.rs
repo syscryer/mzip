@@ -24,7 +24,83 @@ pub struct StartupOptions {
     pub action: StartupAction,
 }
 
+#[cfg(unix)]
+pub fn local_file_url(text: &str) -> Option<PathBuf> {
+    let url = url::Url::parse(text).ok()?;
+    if url.scheme() != "file" || url.host_str().is_some() {
+        return None;
+    }
+    let path = url.to_file_path().ok()?;
+    (path.is_absolute() && !path.as_os_str().as_encoded_bytes().contains(&0)).then_some(path)
+}
+
+#[cfg(unix)]
+fn shell_action(key: &std::ffi::OsStr, args: &[OsString]) -> Result<StartupAction, String> {
+    use mzip_platform::ShellAction as A;
+    let action = A::ALL
+        .into_iter()
+        .find(|a| key == a.key())
+        .ok_or("不支持的文件管理器操作")?;
+    // Treat every remaining argument as a file, even if its name starts with a dash.
+    let paths = args
+        .iter()
+        .map(|p| std::path::absolute(p).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let first = paths.first().ok_or("请先选择文件")?;
+    match action {
+        A::CompressWithDialog => Ok(StartupAction::CompressDialog(paths)),
+        A::CompressToZip | A::CompressToSevenZ => {
+            let mut name = first.file_name().ok_or("请选择文件或目录")?.to_owned();
+            name.push(if action == A::CompressToZip {
+                ".zip"
+            } else {
+                ".7z"
+            });
+            let output = mzip_core::path::unique_sibling(&first.with_file_name(name));
+            Ok(StartupAction::CompressDirect {
+                output,
+                inputs: paths,
+            })
+        }
+        A::OpenArchive | A::Checksum => {
+            if paths.len() != 1 {
+                return Err("此操作请只选择一个文件".into());
+            }
+            Ok(if action == A::OpenArchive {
+                StartupAction::Open(first.clone())
+            } else {
+                StartupAction::Checksum(first.clone())
+            })
+        }
+        A::ExtractHere => Ok(StartupAction::Extract {
+            paths,
+            mode: Destination::Here,
+        }),
+        A::ExtractSmart => Ok(StartupAction::Extract {
+            paths,
+            mode: Destination::Smart,
+        }),
+        A::ExtractToFolder => Ok(StartupAction::Extract {
+            paths,
+            mode: Destination::Named,
+        }),
+        A::ExtractToPath => Ok(StartupAction::Extract {
+            paths,
+            mode: Destination::Exact,
+        }),
+    }
+}
+
 pub fn parse_startup_args(args: &[OsString]) -> Result<StartupOptions, String> {
+    #[cfg(unix)]
+    if let [flag, key, paths @ ..] = args
+        && flag == "--shell"
+    {
+        return Ok(StartupOptions {
+            dark: false,
+            action: shell_action(key, paths)?,
+        });
+    }
     let dark = args.iter().any(|arg| arg == "--dark");
     let values: Vec<&OsString> = args.iter().filter(|arg| *arg != "--dark").collect();
     let action = match values.as_slice() {
@@ -87,6 +163,34 @@ mod tests {
     use super::*;
     fn parse(args: &[&str]) -> Result<StartupOptions, String> {
         parse_startup_args(&args.iter().map(OsString::from).collect::<Vec<_>>())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn only_local_file_urls_reach_the_browser() {
+        assert_eq!(
+            local_file_url("file:///a%20b/test%23.zip"),
+            Some("/a b/test#.zip".into())
+        );
+        for url in [
+            "file://server/a.zip",
+            "https://example.org/a.zip",
+            "file:///a%00.zip",
+        ] {
+            assert!(local_file_url(url).is_none());
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn every_shell_action_accepts_literal_paths() {
+        for action in mzip_platform::ShellAction::ALL {
+            assert!(parse(&["--shell", action.key(), "example archive.zip"]).is_ok());
+        }
+        let opt = parse(&["--shell", "mzip.compress.dialog", "--dark", "a b"]).unwrap();
+        assert!(!opt.dark);
+        assert!(
+            matches!(opt.action,StartupAction::CompressDialog(paths) if paths.len()==2 && paths[0].ends_with("--dark"))
+        );
+        assert!(parse(&["--shell", "mzip.open"]).is_err());
     }
     #[test]
     fn actions_and_dark_override() {

@@ -217,14 +217,21 @@ mod tests {
     use super::*;
 
     fn items(paths: &[&str]) -> Vec<PathBuf> {
-        paths.iter().map(PathBuf::from).collect()
+        // Run the same Windows Explorer fixtures through the host's Path API.
+        paths
+            .iter()
+            .map(|s| PathBuf::from(s.replace('\\', std::path::MAIN_SEPARATOR_STR)))
+            .collect()
     }
 
     fn args_strings(menu_item: &MenuItem) -> Vec<String> {
         menu_item
             .args
             .iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
+            .map(|arg| {
+                arg.to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "\\")
+            })
             .collect()
     }
 

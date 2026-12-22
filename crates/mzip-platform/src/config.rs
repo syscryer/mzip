@@ -13,8 +13,7 @@
 //! extract_temp_path = ""
 //! ```
 //!
-//! 存放位置：Windows `%APPDATA%\mzip\config.toml`，其他平台
-//! `~/.config/mzip/config.toml`；目录不存在则创建。读取失败按缺省配置
+//! 存放位置：Windows `%APPDATA%\mzip\config.toml`，其他平台使用系统配置目录；目录不存在则创建。读取失败按缺省配置
 //! 继续（不阻塞启动，[`try_load`] 把错误交给调用方提示）；写入失败由
 //! [`save`] 返回错误字符串。
 
@@ -166,26 +165,28 @@ pub fn extract_temp_base(config: &AppConfig, archive: &Path) -> PathBuf {
     }
 }
 
-/// 默认配置文件路径：Windows `%APPDATA%\mzip\config.toml`，
-/// 其他平台 `~/.config/mzip/config.toml`；环境变量缺失时退回相对路径。
+/// 已有 Unix 用户继续沿用原配置目录，避免升级时丢失偏好。
 #[must_use]
 pub fn default_path() -> PathBuf {
-    if cfg!(windows) {
-        std::env::var_os("APPDATA").map_or_else(
-            || PathBuf::from("mzip").join("config.toml"),
-            |base| PathBuf::from(base).join("mzip").join("config.toml"),
-        )
-    } else {
-        std::env::var_os("HOME").map_or_else(
-            || PathBuf::from(".config").join("mzip").join("config.toml"),
-            |base| {
-                PathBuf::from(base)
-                    .join(".config")
-                    .join("mzip")
-                    .join("config.toml")
-            },
-        )
-    }
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    let base = {
+        let current = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".config"));
+        dirs::home_dir()
+            .map(|p| p.join(".config"))
+            .filter(|old| {
+                old != &current
+                    && !current.join("mzip").exists()
+                    && ["config.toml", "appearance.json"]
+                        .iter()
+                        .any(|file| old.join("mzip").join(file).is_file())
+            })
+            .unwrap_or(current)
+    };
+    base.join("mzip").join("config.toml")
 }
 
 /// 从默认路径读取配置；文件不存在返回缺省值，读取失败返回错误
@@ -410,7 +411,7 @@ mod tests {
         if cfg!(windows) {
             assert!(text.contains("mzip"), "APPDATA 下的 mzip 目录：{text}");
         } else {
-            assert!(text.contains(".config/mzip"), "XDG 风格路径：{text}");
+            assert!(path.ends_with("mzip/config.toml"), "系统配置路径：{text}");
         }
     }
 }

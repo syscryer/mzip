@@ -202,6 +202,21 @@ pub fn file_association_plan(
         "注册 mzip 文件关联（{}）",
         scope_text(machine_wide)
     ));
+    let capabilities = r"Software\mzip\Capabilities";
+    plan.set(
+        hive,
+        r"Software\RegisteredApplications",
+        Some("mzip"),
+        RegistryData::Sz(capabilities.into()),
+    );
+    let metadata = [
+        ("ApplicationName", "mzip"),
+        ("ApplicationDescription", "mzip 压缩工具"),
+        ("ApplicationIcon", icon.as_str()),
+    ];
+    for (key, text) in metadata {
+        plan.set(hive, capabilities, Some(key), RegistryData::Sz(text.into()));
+    }
     for association in associations {
         let ext = normalize_extension(&association.extension)?;
         if ArchiveFormat::from_extension(&ext) != Some(association.format) {
@@ -211,6 +226,20 @@ pub fn file_association_plan(
             )));
         }
         let progid = format!("{PROGID_PREFIX}.{ext}");
+        for (key, text) in metadata {
+            plan.set(
+                hive,
+                &format!(r"{classes}\{progid}\Application"),
+                Some(key),
+                RegistryData::Sz(text.into()),
+            );
+        }
+        plan.set(
+            hive,
+            &format!(r"{capabilities}\FileAssociations"),
+            Some(&format!(".{ext}")),
+            RegistryData::Sz(progid.clone()),
+        );
         plan.set(
             hive,
             &format!("{classes}\\{progid}"),
@@ -275,10 +304,23 @@ pub fn file_association_removal_plan(
         let progid = format!("{PROGID_PREFIX}.{ext}");
         plan.remove_value(
             hive,
+            r"Software\mzip\Capabilities\FileAssociations",
+            Some(&format!(".{ext}")),
+        );
+        plan.remove_value(
+            hive,
             &format!(r"{classes}\.{ext}\OpenWithProgids"),
             Some(&progid),
         );
         plan.remove_key(hive, &format!("{classes}\\{progid}"));
+    }
+    if crate::default_archive_extensions().iter().all(|ext| {
+        extensions
+            .iter()
+            .any(|s| s.trim().trim_start_matches('.').eq_ignore_ascii_case(ext))
+    }) {
+        plan.remove_value(hive, r"Software\RegisteredApplications", Some("mzip"));
+        plan.remove_key(hive, r"Software\mzip\Capabilities");
     }
     plan.note("保留 .<ext> 键、其默认值与其他应用写入的关联项；若默认值仍指向 mzip ProgID，执行阶段单独清理。");
     Ok(plan)
@@ -596,6 +638,28 @@ mod tests {
                 && v.is_none()
                 && d == "\"C:\\Program Files\\mzip\\mzip-ui.exe\" --open \"%1\""
         }));
+    }
+
+    #[test]
+    fn open_with_has_one_desktop_identity() {
+        let appx = include_str!("../../../../installer/explorer/mzip.appxmanifest");
+        assert!(!appx.contains("windows.fileTypeAssociation"));
+        assert!(appx.contains("windows.fileExplorerContextMenus"));
+        let zip = FileAssociation::from_extension("zip", false).unwrap();
+        let plan = file_association_plan(&[zip], &exe(), false).unwrap();
+        let values = set_values(&plan);
+        for path in [
+            r"Software\Classes\mzip.zip\Application",
+            r"Software\mzip\Capabilities",
+        ] {
+            assert!(values.iter().any(|(_, k, n, v)| k == path
+                && n.as_deref() == Some("ApplicationName")
+                && v == "mzip"));
+            assert!(values.iter().any(|(_, k, n, v)| k == path
+                && n.as_deref() == Some("ApplicationIcon")
+                && v.ends_with("mzip-ui.exe\",0")));
+        }
+        assert!(!plan.render().contains("UserChoice"));
     }
 
     #[test]

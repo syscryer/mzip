@@ -131,11 +131,8 @@ impl FileAssociation {
     /// 扩展名为空、含字母数字以外的字符，或不是 mzip 已知格式。
     pub fn from_extension(extension: &str, become_default: bool) -> Result<Self, PlatformError> {
         let extension = normalize_extension(extension)?;
-        let format = ArchiveFormat::from_extension(&extension).ok_or_else(|| {
-            PlatformError::invalid_input(format!(
-                "不支持的扩展名：.{extension}（仅支持 zip/7z/tar/gz/bz2/xz）"
-            ))
-        })?;
+        let format = ArchiveFormat::from_extension(&extension)
+            .ok_or_else(|| PlatformError::invalid_input(format!("不支持的扩展名：.{extension}")))?;
         Ok(Self {
             extension,
             format,
@@ -165,11 +162,9 @@ pub struct UninstallRegistration {
 ///
 /// 所有注册 / 注销方法共用同一约定：
 /// - `dry_run = true`：只返回将要执行的 [`ChangePlan`]，不改动系统；
-/// - `dry_run = false`：执行并返回实际执行的计划。第一阶段 Windows
-///   实现尚未接入真实注册表写入，返回 [`PlatformError::NotImplemented`]；
-///   macOS / Linux 返回 [`PlatformError::UnsupportedPlatform`]。
+/// - `dry_run = false`：执行并返回实际执行的计划。
 ///
-/// 实现不得启动外部进程。UI 与 CLI 通过 [`crate::current()`] 获取实现。
+/// 仅允许调用系统集成工具刷新桌面缓存，不启动外部压缩程序。UI 与 CLI 通过 [`crate::current()`] 获取实现。
 pub trait SystemIntegration: Send + Sync {
     /// 平台标识（`std::env::consts::OS`）。
     fn platform_name(&self) -> &'static str;

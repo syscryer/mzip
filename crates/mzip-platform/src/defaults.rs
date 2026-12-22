@@ -1,24 +1,39 @@
-//! 「默认应用」入口（Windows 10/11 口径）。
-//!
-//! 系统不允许程序静默修改默认应用（UserChoice 受哈希保护），只能深链到
-//! 设置页引导用户确认（NanaZip 同款做法）：
-//! `ms-settings:defaultapps?registeredAUMID=<AUMID>`——有包身份时直达
-//! mzip 的默认应用页，否则退回默认应用总页。
-//!
-//! AUMID 的取值顺序：当前进程的包身份（`GetCurrentApplicationUserModelId`，
-//! 包激活拉起时可用）→ 注册脚本写入的 PFN（`HKCU\Software\mzip\explorer\PFN`，
-//! 供直接启动的普通进程兜底）拼 `!mzip`。
-
+//! 文件关联由 Win32 RegisteredApplications 注册，稀疏包只负责菜单。
 /// 打开系统「默认应用」设置页（带 mzip 直达参数时直达本应用页）。
 ///
 /// # Errors
 /// Shell 启动设置页失败（shell 拒绝或系统不支持）。
 pub fn open_default_apps_settings() -> Result<(), crate::PlatformError> {
-    let uri = aumid().map_or_else(
-        || "ms-settings:defaultapps".to_owned(),
-        |aumid| format!("ms-settings:defaultapps?registeredAUMID={aumid}"),
-    );
-    launch_settings_uri(&uri)
+    launch_settings_uri(settings_uri())
+}
+
+fn settings_uri() -> &'static str {
+    #[cfg(windows)]
+    {
+        use winreg::{
+            RegKey,
+            enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+        };
+        for (hive, uri) in [
+            (
+                HKEY_CURRENT_USER,
+                "ms-settings:defaultapps?registeredAppUser=mzip",
+            ),
+            (
+                HKEY_LOCAL_MACHINE,
+                "ms-settings:defaultapps?registeredAppMachine=mzip",
+            ),
+        ] {
+            if RegKey::predef(hive)
+                .open_subkey(r"Software\RegisteredApplications")
+                .and_then(|k| k.get_value::<String, _>("mzip"))
+                .is_ok()
+            {
+                return uri;
+            }
+        }
+    }
+    "ms-settings:defaultapps"
 }
 
 /// 当前可用的应用 AUMID（包身份 → 注册表 PFN 兜底）。
@@ -130,10 +145,7 @@ mod tests {
     #[test]
     fn default_apps_settings_uri_is_wellformed() {
         // 无身份环境下也能给出合法深链（总页兜底）
-        let uri = aumid().map_or_else(
-            || "ms-settings:defaultapps".to_owned(),
-            |aumid| format!("ms-settings:defaultapps?registeredAUMID={aumid}"),
-        );
+        let uri = settings_uri();
         assert!(uri.starts_with("ms-settings:defaultapps"));
     }
 }

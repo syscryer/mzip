@@ -1,6 +1,6 @@
 [package]
 name = "mzip-platform"
-version = "0.1.0"
+version = "0.1.1"
 description = "mzip 的系统平台集成：右键菜单、文件关联与安装卸载注册"
 edition.workspace = true
 license.workspace = true
@@ -33,3 +33,11 @@ windows-sys = { version = "0.61", features = [
 
 [lints]
 workspace = true
+
+[target.'cfg(unix)'.dependencies]
+dirs = "5"
+tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+url = "2"

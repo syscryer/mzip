@@ -7,6 +7,8 @@ pub struct Assets;
 macro_rules! icons {
     ($($name:literal),*) => {
         const ASSETS:&[(&str,&[u8])]=&[
+            ("download", include_bytes!("../assets/icons/download.svg")),
+            ("lock", include_bytes!("../assets/icons/lock.svg")),
             ("mzip.png",include_bytes!("../../../installer/icons/m-48.png")),
             ("keyboard",include_bytes!("../assets/icons/settings-keyboard.svg")),
             ("info",include_bytes!("../assets/icons/settings-info.svg")),
@@ -321,30 +323,32 @@ impl Mzip {
                 )
             })
             .child(div().w(unit(6.)))
-            .children(
-                [
-                    ("minus", WindowControlArea::Min),
-                    ("maximize-2", WindowControlArea::Max),
-                    ("x", WindowControlArea::Close),
-                ]
-                .into_iter()
-                .map(|(name, area)| {
-                    row()
-                        .id(name)
-                        .w(unit(44.))
-                        .h_full()
-                        .justify_center()
-                        .hover(move |d| {
-                            d.bg(if area == WindowControlArea::Close {
-                                rgb(0xe05964).into()
-                            } else {
-                                c.hover
+            .when(cfg!(windows), |d| {
+                d.children(
+                    [
+                        ("minus", WindowControlArea::Min),
+                        ("maximize-2", WindowControlArea::Max),
+                        ("x", WindowControlArea::Close),
+                    ]
+                    .into_iter()
+                    .map(|(name, area)| {
+                        row()
+                            .id(name)
+                            .w(unit(44.))
+                            .h_full()
+                            .justify_center()
+                            .hover(move |d| {
+                                d.bg(if area == WindowControlArea::Close {
+                                    rgb(0xe05964).into()
+                                } else {
+                                    c.hover
+                                })
                             })
-                        })
-                        .child(glyph(name, 17., c.ink))
-                        .window_control_area(area)
-                }),
-            )
+                            .child(glyph(name, 17., c.ink))
+                            .window_control_area(area)
+                    }),
+                )
+            })
     }
     pub fn tools(&self, cx: &Context<Self>) -> Div {
         let c = self.c;

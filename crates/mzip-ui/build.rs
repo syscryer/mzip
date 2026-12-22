@@ -3,6 +3,10 @@ fn main() {
     {
         println!("cargo:rerun-if-changed=../../installer/mzip.ico");
         let mut resource = winresource::WindowsResource::new();
+        resource
+            .set("FileDescription", "mzip")
+            .set("ProductName", "mzip")
+            .set("CompanyName", "mzip project");
         resource.set_icon("../../installer/mzip.ico");
         resource
             .compile()

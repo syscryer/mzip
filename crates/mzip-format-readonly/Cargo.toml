@@ -1,6 +1,6 @@
 [package]
 name = "mzip-format-readonly"
-version = "0.1.0"
+version = "0.1.1"
 description = "mzip 的 ISO/UDF 和 RAR 只读后端"
 edition.workspace = true
 license.workspace = true

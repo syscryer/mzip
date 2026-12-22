@@ -211,7 +211,7 @@ switch ($Command) {
         # ms-settings:defaultapps?registeredAUMID=<PFN>!mzip 深链直达本应用默认页
         $pfnKey = 'HKCU:\Software\mzip\explorer'
         if (-not (Test-Path $pfnKey)) { New-Item -Path $pfnKey -Force | Out-Null }
-        Set-ItemProperty -Path $pfnKey -Name 'PFN' -Value $pkg.PackageFullName
+        Set-ItemProperty -Path $pfnKey -Name 'PFN' -Value $pkg.PackageFamilyName
         Write-Host "已注册：$($pkg.PackageFullName)（外部目录 $ExternalLocation）"
         Write-Host "PFN 已写入 $pfnKey"
         Write-Host '如菜单未出现，运行 restart-explorer 刷新。'

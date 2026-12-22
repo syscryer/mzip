@@ -1,7 +1,7 @@
 //! 运行日志（P4-2）：按天滚动的本地诊断文件。
 //!
-//! - 目录：与配置同体系，Windows `%APPDATA%\mzip\logs\`，其他平台
-//!   `~/.config/mzip/logs/`；
+//! - 目录：Windows `%APPDATA%\mzip\logs\`，macOS `~/Library/Logs/mzip`，
+//!   Linux `$XDG_STATE_HOME/mzip/logs`；
 //! - 文件：`mzip-YYYYMMDD.log`，追加写；启动时清理旧文件只保留最近
 //!   [`RETENTION`] 天；
 //! - 隐私边界：只记录操作类型、路径与错误信息；**绝不**记录密码或文件内容；
@@ -37,18 +37,15 @@ impl Level {
 /// 日志目录（与 [`crate::config::default_path`] 同体系）。
 #[must_use]
 pub fn logs_dir() -> PathBuf {
-    let base = if cfg!(windows) {
-        std::env::var_os("APPDATA").map_or_else(
-            || PathBuf::from("mzip"),
-            |base| PathBuf::from(base).join("mzip"),
-        )
-    } else {
-        std::env::var_os("HOME").map_or_else(
-            || PathBuf::from(".config").join("mzip"),
-            |base| PathBuf::from(base).join(".config").join("mzip"),
-        )
-    };
-    base.join("logs")
+    #[cfg(target_os = "macos")]
+    if let Some(home) = dirs::home_dir() {
+        return home.join("Library/Logs/mzip");
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(state) = dirs::state_dir() {
+        return state.join("mzip/logs");
+    }
+    crate::config::default_path().with_file_name("logs")
 }
 
 /// 初始化：建目录、清理过期日志、写启动行。

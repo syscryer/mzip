@@ -13,16 +13,15 @@
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
   xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
-  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap desktop4 desktop5 uap3 uap10 com rescap">
+  IgnorableNamespaces="uap desktop4 desktop5 uap10 com rescap">
 
   <Identity
     Name="mzip.Explorer"
     Publisher="CN=mzip"
-    Version="0.1.0.1"
+    Version="0.1.1.0"
     ProcessorArchitecture="x64"/>
 
   <Properties>
@@ -50,9 +49,7 @@
   </Capabilities>
 
   <Applications>
-    <!-- Executable 指向 GUI 的 mzip-ui.exe：文件关联激活直接进界面。
-         mzip.exe 是控制台程序，被激活会闪一个 cmd 窗口；
-         裸路径参数（"%1"）由 mzip-ui 的启动解析直接按打开处理。 -->
+    <!-- 文件关联统一由 Win32 ProgID 提供，稀疏包仅声明资源管理器菜单。 -->
     <Application
       Id="mzip"
       Executable="mzip-ui.exe"
@@ -70,30 +67,6 @@
           Wide310x150Logo="assets\logo-150.png"/>
       </uap:VisualElements>
       <Extensions>
-        <!-- 文件类型关联（参照 NanaZip 的单段式声明）：
-             Parameters 把双击的文件路径传给 mzip.exe（裸路径 → 转交 UI 打开）；
-             uap10:FileType * 让 mzip 出现在任意文件的「打开方式」里。 -->
-        <uap:Extension Category="windows.fileTypeAssociation">
-          <uap3:FileTypeAssociation Name="fileassociations" Parameters="&quot;%1&quot;">
-            <uap:Logo>assets\logo-44.png</uap:Logo>
-            <uap:SupportedFileTypes>
-              <uap:FileType>.zip</uap:FileType>
-              <uap:FileType>.7z</uap:FileType>
-              <uap:FileType>.tar</uap:FileType>
-              <uap:FileType>.gz</uap:FileType>
-              <uap:FileType>.bz2</uap:FileType>
-              <uap:FileType>.xz</uap:FileType>
-              <uap:FileType>.tgz</uap:FileType>
-              <uap:FileType>.tbz</uap:FileType>
-              <uap:FileType>.tbz2</uap:FileType>
-              <uap:FileType>.txz</uap:FileType>
-              <uap:FileType>.iso</uap:FileType>
-              <uap:FileType>.udf</uap:FileType>
-              <uap:FileType>.rar</uap:FileType>
-              <uap10:FileType>*</uap10:FileType>
-            </uap:SupportedFileTypes>
-          </uap3:FileTypeAssociation>
-        </uap:Extension>
         <com:Extension Category="windows.comServer">
           <com:ComServer>
             <com:SurrogateServer DisplayName="mzip Explorer Command">

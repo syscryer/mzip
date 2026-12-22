@@ -67,6 +67,23 @@ def smoke(cli, work, v):
         raise SystemExit("ZIP round-trip failed")
 
 
+def inventory(root):
+    """Compare unpacked payloads to the checked files, including embedded debug data."""
+    files = {}
+    for path in root.rglob("*"):
+        if path.is_symlink():
+            raise SystemExit("Unexpected link inside application payload")
+        if path.is_file():
+            with path.open("rb") as stream:
+                files[path.relative_to(root).as_posix()] = hashlib.file_digest(stream, "sha256").digest()
+    return files
+
+
+def verify_payload(root, expected):
+    if inventory(root) != expected:
+        raise SystemExit("Unpacked application files differ from the checked release payload")
+
+
 def windows(work, name, bins):
     # The public runner never installs a development certificate or ships an untrusted MSIX.
     compiler = shutil.which("ISCC.exe")
@@ -88,6 +105,35 @@ def windows(work, name, bins):
     with zipfile.ZipFile(OUT / f"{name}-portable.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(portable.iterdir()):
             archive.write(path, f"mzip/{path.name}")
+    expected = inventory(portable)
+    with zipfile.ZipFile(OUT / f"{name}-portable.zip") as archive:
+        archive.extractall(work / "portable")
+    verify_payload(work / "portable/mzip", expected)
+    # Only install on the disposable hosted runner, never on a developer desktop.
+    if os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
+        installed = work / "installed"
+        run(OUT / f"{name}-setup.exe", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+            "/CURRENTUSER", "/TASKS=", f"/DIR={installed}")
+        payload = inventory(installed)
+        for generated in ("unins000.dat", "unins000.exe"):
+            payload.pop(generated, None)
+        expected["mzip.ico"] = hashlib.sha256((ROOT / "installer/mzip.ico").read_bytes()).digest()
+        if payload != expected:
+            raise SystemExit("Unexpected Windows installer payload")
+
+
+def archive_types():
+    source = ROOT / "crates/mzip-platform/src/unix/mime-types.txt"
+    return {ext: types for ext, *types in map(str.split, source.read_text("utf8").splitlines())}
+
+
+def document_types():
+    return [
+        {"CFBundleTypeName": f"{ext.upper()} archive", "CFBundleTypeRole": "Viewer",
+         "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": [ext],
+         "CFBundleTypeMIMETypes": types}
+        for ext, types in archive_types().items()
+    ]
 
 
 def macos(work, name, bins, v):
@@ -114,10 +160,12 @@ def macos(work, name, bins, v):
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": "io.github.syscryer.mzip", "CFBundleName": "mzip",
         "CFBundleExecutable": "mzip-ui", "CFBundlePackageType": "APPL",
+        "CFBundleDocumentTypes": document_types(),
         "CFBundleIconFile": "mzip.icns", "CFBundleVersion": v,
         "CFBundleShortVersionString": v, "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": MACOS_MIN_VERSION,
     }))
+    run("plutil", "-lint", contents / "Info.plist")
     run("codesign", "--force", "--sign", "-", mac / "mzip")
     run("codesign", "--force", "--sign", "-", app)
     run("codesign", "--verify", "--deep", "--strict", app)
@@ -126,6 +174,16 @@ def macos(work, name, bins, v):
     dmg = OUT / f"{name}.dmg"
     run("hdiutil", "create", "-volname", "mzip", "-srcfolder", volume, "-format", "UDZO", dmg)
     run("hdiutil", "verify", dmg)
+    expected = inventory(app)
+    run("ditto", "-x", "-k", OUT / f"{name}.app.zip", work / "unpacked")
+    verify_payload(work / "unpacked/mzip.app", expected)
+    mount = work / "mounted"
+    mount.mkdir()
+    run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg)
+    try:
+        verify_payload(mount / "mzip.app", expected)
+    finally:
+        run("hdiutil", "detach", mount)
 
 
 def public_member(member):
@@ -151,9 +209,12 @@ def linux(work, name, bins, v):
     shutil.copyfile(ROOT / "installer/icons/m-256.png", icons / "mzip.png")
     apps = usr / "share/applications"
     apps.mkdir()
+    mime = ";".join(m for types in archive_types().values() for m in types)
     (apps / "mzip.desktop").write_text(
         "[Desktop Entry]\nType=Application\nName=mzip\nExec=mzip-ui %f\nIcon=mzip\n"
-        "Terminal=false\nCategories=Utility;Archiving;\n", encoding="utf-8")
+        f"Terminal=false\nCategories=Utility;Archiving;\nMimeType={mime};\n", encoding="utf-8")
+    if shutil.which("desktop-file-validate"):
+        run("desktop-file-validate", apps / "mzip.desktop")
     with tarfile.open(OUT / f"{name}.tar.gz", "w:gz") as archive:
         archive.add(usr, arcname="mzip", filter=public_member)
     control = base / "DEBIAN"
@@ -163,11 +224,17 @@ def linux(work, name, bins, v):
         "Maintainer: mzip contributors <syscryer@users.noreply.github.com>\n"
         "Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, libfontconfig1, libfreetype6, "
         "libxkbcommon-x11-0, libxcb1, libwayland-client0, libwayland-cursor0, "
-        "libvulkan1, libssl3t64, xdg-utils, xdg-desktop-portal\n"
+        "libvulkan1, libssl3t64, desktop-file-utils, xdg-utils, xdg-desktop-portal\n"
         "Recommends: fonts-noto-cjk\nDescription: Desktop archive manager and CLI\n", encoding="utf-8")
     deb = OUT / f"{name}.deb"
     run("dpkg-deb", "--root-owner-group", "--build", base, deb)
     run("dpkg-deb", "--info", deb)
+    expected = inventory(usr)
+    run("dpkg-deb", "--extract", deb, work / "deb")
+    verify_payload(work / "deb/usr", expected)
+    with tarfile.open(OUT / f"{name}.tar.gz", "r:gz") as archive:
+        archive.extractall(work / "portable", filter="data")
+    verify_payload(work / "portable/mzip", expected)
 
 
 def build(target, v):

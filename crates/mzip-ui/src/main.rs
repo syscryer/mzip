@@ -8,10 +8,13 @@
     clippy::needless_pass_by_value
 )]
 mod actions;
+mod app_menu;
 mod browser;
 mod chrome;
 mod dispatch;
 mod document;
+#[cfg(unix)]
+mod drag;
 mod extraction;
 mod input;
 mod settings;
@@ -48,14 +51,8 @@ fn col() -> Div {
 fn icon(code: &'static str) -> Div {
     let symbol = match code {
         "\u{e73e}" => "✓",
-        "\u{e72e}" => "🔒",
         "\u{e70d}" => "⌄",
         "\u{e70e}" => "⌃",
-        "\u{e80f}" => "⌂",
-        "\u{e7f4}" => "▣",
-        "\u{e896}" => "↓",
-        "\u{e8a5}" => "▤",
-        "\u{eb9f}" => "▧",
         "\u{e8b7}" => "…",
         _ => "",
     };
@@ -144,6 +141,10 @@ struct Mzip {
     rx: mpsc::Receiver<Output>,
     tx: mpsc::Sender<Output>,
     temps: Vec<tempfile::TempDir>,
+    #[cfg(unix)]
+    pending_files: std::collections::VecDeque<PathBuf>,
+    #[cfg(unix)]
+    drag_files: Option<drag::Prepared>,
     drag: Option<usize>,
     polling: bool,
     deferred_show: bool,
@@ -158,6 +159,10 @@ impl Mzip {
         let mut config = config::load();
         if let Ok(enabled) = mzip_platform::current().context_menu_registered() {
             config.context_menu_enabled = enabled;
+        }
+        #[cfg(unix)]
+        if let Ok(extensions) = mzip_platform::unix::registered_extensions() {
+            config.associations = extensions;
         }
         let mut p = Prefs::load(config.dark);
         if args.as_ref().is_ok_and(|args| args.dark) {
@@ -212,6 +217,10 @@ impl Mzip {
             rx,
             tx,
             temps: Vec::new(),
+            #[cfg(unix)]
+            pending_files: Default::default(),
+            #[cfg(unix)]
+            drag_files: None,
             drag: None,
             polling: false,
             deferred_show,
@@ -291,6 +300,15 @@ impl Render for Mzip {
             })
             .detach();
         }
+        #[cfg(unix)]
+        if self.task.is_none()
+            && self.navigation.is_none()
+            && self.dialog.is_none()
+            && self.message.is_none()
+            && let Some(path) = self.pending_files.pop_front()
+        {
+            self.open(path, true, cx);
+        }
         self.show_if_needed(w);
         if let Some(dialog) = &mut self.dialog {
             dialog.focus_once(w, cx);
@@ -344,56 +362,90 @@ impl Render for Mzip {
 fn main() {
     mzip_platform::logging::init(env!("CARGO_PKG_VERSION"));
     mzip_platform::logging::install_panic_hook();
-    gpui_platform::application()
-        .with_assets(chrome::Assets)
-        .run(|cx: &mut App| {
-            input::bind(cx);
-            let mut initial = size(px(1160.), px(880.));
-            if let Some(display) = cx.primary_display() {
-                let screen = display.bounds().size;
-                initial.width = initial.width.min(screen.width - px(40.));
-                initial.height = initial.height.min(screen.height - px(70.));
-            }
-            let bounds = Bounds::centered(None, initial, cx);
-            let args = parse_startup_args(&std::env::args_os().skip(1).collect::<Vec<_>>());
-            // 直接解压时只在慢任务、询问密码或提示结果时显示窗口。
-            let deferred_show = cfg!(windows)
-                && matches!(
-                    args.as_ref().map(|a| &a.action),
-                    Ok(StartupAction::Extract {
-                        mode: Destination::Here | Destination::Named | Destination::Smart,
-                        ..
-                    })
-                );
-            let options = WindowOptions {
-                show: !deferred_show,
-                focus: !deferred_show,
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(820.), px(570.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("mzip".into()),
-                    appears_transparent: cfg!(windows),
-                    ..Default::default()
-                }),
+    let app = gpui_platform::application().with_assets(chrome::Assets);
+    // Finder can deliver the first open event before the window is created.
+    #[cfg(unix)]
+    let (send, receive) = async_channel::unbounded();
+    #[cfg(unix)]
+    app.on_open_urls(move |urls| {
+        for path in urls.iter().filter_map(|u| startup::local_file_url(u)) {
+            let _ = send.try_send(path);
+        }
+    });
+    app.run(move |cx: &mut App| {
+        input::bind(cx);
+        let mut initial = size(px(1160.), px(880.));
+        if let Some(display) = cx.primary_display() {
+            let screen = display.bounds().size;
+            initial.width = initial.width.min(screen.width - px(40.));
+            initial.height = initial.height.min(screen.height - px(70.));
+        }
+        let bounds = Bounds::centered(None, initial, cx);
+        let args = parse_startup_args(&std::env::args_os().skip(1).collect::<Vec<_>>());
+        // 直接解压时只在慢任务、询问密码或提示结果时显示窗口。
+        let deferred_show = cfg!(windows)
+            && matches!(
+                args.as_ref().map(|a| &a.action),
+                Ok(StartupAction::Extract {
+                    mode: Destination::Here | Destination::Named | Destination::Smart,
+                    ..
+                })
+            );
+        let options = WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some("mzip".into()),
+            show: !deferred_show,
+            focus: !deferred_show,
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(820.), px(570.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("mzip".into()),
+                appears_transparent: cfg!(windows),
                 ..Default::default()
-            };
-            if let Err(e) = cx.open_window(options, |window, cx| {
-                cx.new(|cx| Mzip::new(window, cx, args, deferred_show))
-            }) {
+            }),
+            ..Default::default()
+        };
+        let _window = match cx.open_window(options, |window, cx| {
+            cx.new(|cx| Mzip::new(window, cx, args, deferred_show))
+        }) {
+            Ok(window) => window,
+            Err(e) => {
                 eprintln!("mzip · {e}");
                 cx.quit();
                 return;
             }
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
+        };
+        #[cfg(unix)]
+        cx.spawn(async move |cx| {
+            while let Ok(file) = receive.recv().await {
+                if _window
+                    .update(cx, |s, w, cx| {
+                        s.settings = None;
+                        s.popup = None;
+                        s.pending_files.push_back(file);
+                        w.activate_window();
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
                 }
-            })
-            .detach();
-            if !deferred_show {
-                cx.activate(true);
             }
-        });
+        })
+        .detach();
+        if cfg!(target_os = "macos") {
+            app_menu::install(_window, cx);
+        }
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        if !deferred_show {
+            cx.activate(true);
+        }
+    });
 }
 
 impl Mzip {

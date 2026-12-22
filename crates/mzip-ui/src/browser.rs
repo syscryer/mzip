@@ -11,6 +11,10 @@ fn extract_mode(id: usize) -> Destination {
 }
 impl Mzip {
     pub fn sync_tab(&mut self, cx: &mut Context<Self>) {
+        #[cfg(unix)]
+        {
+            self.drag_files = None;
+        }
         self.navigation = None;
         let t = self.tab();
         let mut address = t.path.display().to_string();
@@ -270,7 +274,7 @@ impl Mzip {
     }
     pub fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
-        let ctrl = e.keystroke.modifiers.control;
+        let ctrl = e.keystroke.modifiers.secondary(cx);
         if key == "escape" {
             self.navigation = None;
             if self.message.is_some() || self.dialog.is_some() || self.popup.is_some() {
@@ -297,6 +301,14 @@ impl Mzip {
                 }
                 cx.notify();
             }
+            return;
+        }
+        if cfg!(target_os = "macos")
+            && ctrl
+            && !self.p.no_keys
+            && !e.is_held
+            && self.menu_command(key, w, cx)
+        {
             return;
         }
         if self.settings.is_some() {
@@ -342,6 +354,20 @@ impl Mzip {
                 },
                 cx,
             );
+            cx.notify();
+            return;
+        }
+        if cfg!(target_os = "macos") && ctrl {
+            match key {
+                "r" => self.open(self.tab().path.clone(), false, cx),
+                "up" => self.go_up(cx),
+                "down" => self.command(0, w, cx),
+                "backspace" => self.command(5, w, cx),
+                "[" => self.history(Navigation::Back, cx),
+                "]" => self.history(Navigation::Forward, cx),
+                "a" => self.command(9, w, cx),
+                _ => return,
+            }
             cx.notify();
             return;
         }
@@ -478,7 +504,11 @@ impl Mzip {
                 .child(glyph(symbol, 16., color))
                 .child(label)
                 .when(file.is_encrypted, |d| {
-                    d.child(icon("\u{e72e}").text_color(colors.muted))
+                    #[cfg(windows)]
+                    let d = d.child(icon("\u{e72e}").text_color(colors.muted));
+                    #[cfg(unix)]
+                    let d = d.child(glyph("lock", 14., colors.muted));
+                    d
                 })
                 .child(data(
                     if file.is_dir() {
@@ -508,7 +538,8 @@ impl Mzip {
                     ))
                 })
         };
-        item.id(("row", slot))
+        let row = item
+            .id(("row", slot))
             .px(unit(11.))
             .rounded_md()
             .when(selected, |d| d.bg(colors.selection))
@@ -529,7 +560,7 @@ impl Mzip {
                         tab.selected.clear();
                         tab.selected.extend(&tab.rows[a.min(slot)..=a.max(slot)]);
                     } else {
-                        if e.modifiers.control {
+                        if e.modifiers.secondary(cx) {
                             if !tab.selected.remove(&index) {
                                 tab.selected.insert(index);
                             }
@@ -548,7 +579,7 @@ impl Mzip {
             )
             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                 s.drag = None;
-                if !e.modifiers().control && !e.modifiers().shift {
+                if !e.modifiers().secondary(cx) && !e.modifiers().shift {
                     let tab = &mut s.tabs[s.active];
                     tab.selected.clear();
                     tab.selected.insert(index);
@@ -569,7 +600,10 @@ impl Mzip {
                     s.popup = Some((Choice::Commands, e.position));
                     cx.notify();
                 }),
-            )
+            );
+        #[cfg(unix)]
+        let row = self.draggable(row, index, cx);
+        row
     }
     fn files(&self, w: &Window, cx: &Context<Self>) -> Div {
         let colors = self.c;
@@ -751,13 +785,19 @@ impl Mzip {
                     .child("快速访问"),
             )
             .children(
-                [
-                    ("主页", "\u{e80f}", user.clone()),
-                    ("桌面", "\u{e7f4}", self.desktop.clone()),
-                    ("下载", "\u{e896}", self.sidebar_dirs[0].clone()),
-                    ("文档", "\u{e8a5}", self.sidebar_dirs[1].clone()),
-                    ("图片", "\u{eb9f}", self.sidebar_dirs[2].clone()),
-                ]
+                {
+                    #[cfg(windows)]
+                    let symbols = ["\u{e80f}", "\u{e7f4}", "\u{e896}", "\u{e8a5}", "\u{eb9f}"];
+                    #[cfg(unix)]
+                    let symbols = ["house", "monitor", "download", "file-text", "file-image"];
+                    [
+                        ("主页", symbols[0], user.clone()),
+                        ("桌面", symbols[1], self.desktop.clone()),
+                        ("下载", symbols[2], self.sidebar_dirs[0].clone()),
+                        ("文档", symbols[3], self.sidebar_dirs[1].clone()),
+                        ("图片", symbols[4], self.sidebar_dirs[2].clone()),
+                    ]
+                }
                 .into_iter()
                 .map(|(title, g, path)| {
                     let active = t.path == path;
@@ -769,7 +809,13 @@ impl Mzip {
                         }
                     })
                     .justify_start()
-                    .child(icon(g).text_color(c.accent))
+                    .child({
+                        #[cfg(windows)]
+                        let symbol = icon(g).text_color(c.accent);
+                        #[cfg(unix)]
+                        let symbol = row().child(glyph(g, 15., c.accent));
+                        symbol
+                    })
                     .child(title)
                     .when(active, |d| d.bg(c.hover))
                 }),

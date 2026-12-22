@@ -2,8 +2,8 @@
 //!
 //! Windows 走已知文件夹 API（`SHGetKnownFolderPath` + `FOLDERID_Desktop`），
 //! 正确跟随 `OneDrive` 等桌面重定向；解析失败时回落主目录下存在的
-//! `Desktop` 子目录，再回落主目录本身。非 Windows 第一阶段仅做
-//! 环境变量回落（P4 跨平台时再接 XDG / Launch Services 口径）。
+//! `Desktop` 子目录，再回落主目录本身。非 Windows
+//! 使用系统用户目录（Linux 读取 XDG 用户目录设置）。
 
 use std::path::PathBuf;
 
@@ -34,7 +34,19 @@ pub fn sidebar_dirs(home: &std::path::Path) -> [PathBuf; 3] {
         std::array::from_fn(|i| known_folder(&folders[i]).unwrap_or_else(|| fallback[i].clone()))
     }
     #[cfg(not(windows))]
-    fallback
+    {
+        let dirs = [
+            dirs::download_dir(),
+            dirs::document_dir(),
+            dirs::picture_dir(),
+        ];
+        std::array::from_fn(|i| {
+            dirs[i]
+                .clone()
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| fallback[i].clone())
+        })
+    }
 }
 
 #[cfg(windows)]
@@ -77,8 +89,8 @@ fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-const fn known_desktop() -> Option<PathBuf> {
-    None
+fn known_desktop() -> Option<PathBuf> {
+    dirs::desktop_dir().filter(|p| p.is_dir())
 }
 
 /// 主目录下的 `Desktop` 子目录（存在才采用；覆盖 `OneDrive` 未重定向的常见布局）。

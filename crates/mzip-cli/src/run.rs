@@ -853,12 +853,17 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn register_menu_is_unsupported_on_unix() {
-        let err = run(cli(CliCommand::Platform(PlatformCommand::RegisterMenu {
+    fn unix_menu_supports_user_scope_only() {
+        run(cli(CliCommand::Platform(PlatformCommand::RegisterMenu {
             machine_wide: false,
             dry_run: true,
         })))
-        .expect_err("非 Windows 平台未接入");
+        .expect("允许预览用户级菜单注册");
+        let err = run(cli(CliCommand::Platform(PlatformCommand::RegisterMenu {
+            machine_wide: true,
+            dry_run: true,
+        })))
+        .expect_err("拒绝修改系统菜单");
         assert!(matches!(
             err,
             CliError::Platform(PlatformError::UnsupportedPlatform { .. })

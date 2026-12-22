@@ -21,9 +21,9 @@ const PAGES: [(&str, &str, &str); 11] = [
     (
         "list",
         "右键菜单",
-        "资源管理器 智能解压 批量 文件校验 排序 隐藏",
+        "Finder Dolphin Nautilus Nemo 资源管理器 智能解压 批量 文件校验 排序 隐藏",
     ),
-    ("keyboard", "键盘快捷键", "ctrl"),
+    ("keyboard", "键盘快捷键", "ctrl cmd command ⌘"),
     (
         "link",
         "集成",
@@ -51,6 +51,13 @@ pub enum Choice {
     Commands,
     Main(usize),
 }
+const REVEAL: &str = if cfg!(target_os = "macos") {
+    "在 Finder 中显示"
+} else if cfg!(windows) {
+    "在资源管理器中显示"
+} else {
+    "在文件管理器中显示"
+};
 impl Choice {
     fn labels(self) -> &'static [&'static str] {
         match self {
@@ -83,7 +90,7 @@ impl Choice {
                 "删除",
                 "复制到压缩包…",
                 "移动到压缩包…",
-                "在资源管理器中显示",
+                REVEAL,
                 "全选",
                 "新建文件夹",
                 "添加文件夹…",
@@ -597,12 +604,14 @@ impl Mzip {
             )
             .child(colors)
             .child(self.rule())
-            .child(self.setting(
-                "monitor",
-                "背景质感",
-                hint,
-                self.select(Choice::Material, cx),
-            ))
+            .when(cfg!(windows), |d| {
+                d.child(self.setting(
+                    "monitor",
+                    "背景质感",
+                    hint,
+                    self.select(Choice::Material, cx),
+                ))
+            })
             .child(self.setting("", "背景色调", "", self.select(Choice::Tint, cx)))
             .child(self.rule())
             .child(self.setting(
@@ -717,7 +726,11 @@ impl Mzip {
             if enable {
                 FileAssociation::from_extension(&ext, false)
                     .and_then(|a| current().register_file_associations(&[a], false, false))
-                    .map(|_| self.config.associations.push(ext))
+                    .map(|_| {
+                        if !self.config.associations.contains(&ext) {
+                            self.config.associations.push(ext);
+                        }
+                    })
             } else {
                 current()
                     .unregister_file_associations(std::slice::from_ref(&ext), false, false)
@@ -746,7 +759,13 @@ impl Mzip {
     fn menu_settings(&self, cx: &Context<Self>) -> Div {
         let mut controls = col()
             .child(self.toggle(
-                "启用经典右键菜单",
+                if cfg!(windows) {
+                    "启用经典右键菜单"
+                } else if cfg!(target_os = "macos") {
+                    "启用 Finder 快速操作"
+                } else {
+                    "启用文件管理器菜单"
+                },
                 self.config.context_menu_enabled,
                 cx,
                 |s| s.shell(None, !s.config.context_menu_enabled),
@@ -755,7 +774,13 @@ impl Mzip {
                 self.setting(
                     "",
                     "右键菜单项目",
-                    "排序适用于 Windows 11 级联菜单，经典菜单由系统排序",
+                    if cfg!(windows) {
+                        "排序适用于 Windows 11 级联菜单，经典菜单由系统排序"
+                    } else if cfg!(target_os = "macos") {
+                        "在 Finder 的「快速操作」或「服务」中使用"
+                    } else {
+                        "Dolphin 服务菜单、Nautilus 和 Nemo 的「脚本」菜单"
+                    },
                     button("reset-menu", self.c, cx, |s, _, _| {
                         s.config.menu_items = config::AppConfig::default().menu_items;
                         s.sync_menu();
@@ -767,7 +792,7 @@ impl Mzip {
             let title = action.display_name().split('(').next().unwrap_or_default();
             let mut buttons = row().gap_1();
             for (label, to) in [("上移", i.saturating_sub(1)), ("下移", i + 1)] {
-                if i != to && to < self.config.menu_items.len() {
+                if cfg!(windows) && i != to && to < self.config.menu_items.len() {
                     buttons = buttons.child(
                         button(format!("menu-{label}-{i}"), self.c, cx, move |s, _, _| {
                             s.config.menu_items.swap(i, to);
@@ -882,23 +907,55 @@ impl Mzip {
                         ("删除", "Delete"),
                     ]
                     .map(|(name, key)| {
-                        self.setting("", name, "", div().text_color(c.muted).child(key))
+                        let shortcut = if cfg!(target_os = "macos") {
+                            match key {
+                                "F5" => "⌘ + R".into(),
+                                "Delete" => "⌘ + Delete".into(),
+                                _ => key.replace("Ctrl", "⌘"),
+                            }
+                        } else {
+                            key.to_owned()
+                        };
+                        self.setting("", name, "", div().text_color(c.muted).child(shortcut))
                     }),
                 ),
+            9 if cfg!(target_os = "macos") => col()
+                .child(self.setting(
+                    "link",
+                    "Finder 打开方式",
+                    "将 mzip.app 拖入「应用程序」后，可在 Finder 中选择 mzip 打开归档",
+                    div(),
+                ))
+                .child(self.setting(
+                    "",
+                    "设置默认应用",
+                    "选择文件，按 ⌘ I，在「打开方式」中选择 mzip，然后点「全部更改」",
+                    div(),
+                )),
             9 => col()
-                .child(
-                    self.setting(
+                .when(!cfg!(windows), |d| {
+                    d.child(self.setting(
                         "link",
                         "文件关联",
-                        "注册到打开方式，默认应用由 Windows 管理",
-                        button("defaults", c, cx, |s, _, _| {
-                            if let Err(e) = mzip_platform::open_default_apps_settings() {
-                                s.message = Some(e.to_string());
-                            }
-                        })
-                        .child("默认应用"),
-                    ),
-                )
+                        "添加到「打开方式」。默认应用请在文件管理器的文件属性中选择",
+                        div(),
+                    ))
+                })
+                .when(cfg!(windows), |d| {
+                    d.child(
+                        self.setting(
+                            "link",
+                            "文件关联",
+                            "注册到打开方式，默认应用由 Windows 管理",
+                            button("defaults", c, cx, |s, _, _| {
+                                if let Err(e) = mzip_platform::open_default_apps_settings() {
+                                    s.message = Some(e.to_string());
+                                }
+                            })
+                            .child("默认应用"),
+                        ),
+                    )
+                })
                 .children(
                     mzip_platform::default_archive_extensions()
                         .into_iter()

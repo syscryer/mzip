@@ -1,6 +1,6 @@
 [package]
 name = "mzip-format-zip"
-version = "0.1.0"
+version = "0.1.1"
 description = "mzip 的 ZIP 后端：创建、列举、解压与完整性测试"
 edition.workspace = true
 license.workspace = true

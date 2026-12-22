@@ -102,9 +102,9 @@ Windows 11 级联菜单可以同时传入多个归档路径。选择“解压到
 
 - 每用户（默认）：`HKCU\Software\Classes`，无需管理员。
 - 全局：`HKLM\Software\Classes` 与 HKLM 卸载键，需要管理员。
-- 文件关联默认只注册“打开方式”（`OpenWithProgids`）；接管默认应用需
-  用户显式选择，Windows 10/11 最终由用户在系统设置确认，mzip 不强制
-  修改默认应用。
+- 文件关联由桌面程序通过 `OpenWithProgids` 和 `RegisteredApplications` 注册。
+  对应的 `Capabilities` 和 ProgID 共用 mzip 名称及图标。Windows 11 右键菜单稀疏包不再声明文件关联。
+  安装器清理该安装路径下旧版程序的显示名缓存。若系统仍记住旧包，请在「默认应用」重新选择 mzip。
 - 扩展名集合：`zip 7z tar gz bz2 xz tgz tbz tbz2 txz iso udf rar`，与
   `default_archive_extensions()` 及 `ArchiveFormat::detect` 保持一致。
 
@@ -146,8 +146,7 @@ Windows 11 级联菜单可以同时传入多个归档路径。选择“解压到
   在 `mzip-explorer/src/menu.rs`，格式识别使用
   `ArchiveFormat::detect`），Invoke 启动同目录 `mzip-ui.exe`。
 - 清单与打包：`explorer/mzip.appxmanifest`（`Application Executable` 指向
-  **GUI 的 mzip-ui.exe**——文件关联激活直接进界面，指向控制台 mzip.exe
-  会闪 cmd 窗口；Identity
+  **GUI 的 mzip-ui.exe**，仅为资源管理器菜单提供包身份；Identity
   `mzip.Explorer` / Publisher `CN=mzip`；`com:SurrogateServer` 声明
   DLL（STA）；`desktop4:ItemType Type="*"` 挂所有文件、
   `desktop5:ItemType Type="Directory"` 挂目录——目录类型必须用
