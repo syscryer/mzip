@@ -1515,6 +1515,8 @@ fn encrypted_without_name_encryption_lists_without_password() {
         "头明文加密包应能无密码列出条目：{entries:?}"
     );
 
+    assert!(entries.iter().any(|e| !e.is_dir() && e.is_encrypted));
+
     // 内容仍加密：无密码解压报错
     let err = BACKEND
         .extract(

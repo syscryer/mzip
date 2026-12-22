@@ -1,4 +1,5 @@
 use super::*;
+use chrome::glyph;
 use document::Navigation;
 use mzip_core::{
     ArchiveBackend, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, MzipError,
@@ -26,6 +27,20 @@ pub enum Op {
     Color,
 }
 impl Op {
+    fn icon(&self) -> &'static str {
+        match self {
+            Self::Extract => "package-open",
+            Self::Add(_) | Self::Create(_) => "file-archive",
+            Self::Checksum | Self::Test => "circle-check-big",
+            Self::Rename => "file-text",
+            Self::Delete => "trash",
+            Self::Transfer(_) => "copy",
+            Self::Folder => "folder-plus",
+            Self::Color => "palette",
+            Self::Load(_) | Self::Preview(..) => "folder",
+        }
+    }
+
     fn title(&self) -> &'static str {
         match self {
             Self::Load(_) => "打开",
@@ -73,6 +88,26 @@ fn single_name(value: &Path) -> Result<(), MzipError> {
     Ok(())
 }
 impl Request {
+    /// 只查看已加载的目录。外部入口和批量任务由后端按需请求密码。
+    fn needs_extract_password(&self, tab: &Tab) -> bool {
+        if !matches!(self.op, Op::Extract)
+            || !tab.archive
+            || self.path != tab.path
+            || self.password.is_some()
+            || self.batch.paths.len() > 1
+        {
+            return false;
+        }
+        let selection = ExtractOptions {
+            entries: (!self.names.is_empty()).then(|| self.names.clone()),
+            ..Default::default()
+        };
+        let selected = selection.entry_matcher();
+        tab.files
+            .iter()
+            .any(|entry| entry.is_encrypted && selected(&entry.name))
+    }
+
     fn run(&self, ctx: &TaskContext) -> Result<Done, MzipError> {
         let path = &self.path;
         let target = &self.target;
@@ -215,9 +250,17 @@ pub struct Dialog {
     solid: bool,
     encrypt: bool,
     retry: bool,
+    extract_password: bool,
     pending_focus: bool,
 }
 impl Dialog {
+    fn show_password(&self) -> bool {
+        self.retry
+            || self.extract_password
+            || matches!(self.request.op, Op::Add(_) | Op::Transfer(_))
+            || matches!(self.request.op, Op::Create(_)) && self.format < 2
+    }
+
     pub fn merged(&self) -> bool {
         self.request.batch.mode == Destination::Exact
     }
@@ -428,7 +471,9 @@ impl Mzip {
         if !retry {
             set(&secret, request.password.clone().unwrap_or_default(), cx);
         }
+        let extract_password = request.needs_extract_password(self.tab());
         self.dialog = Some(Dialog {
+            extract_password,
             format,
             level: 2,
             overwrite: request.policy,
@@ -474,11 +519,15 @@ impl Mzip {
             self.dialog = None;
             return;
         }
-        if d.retry && pwd.is_empty() {
+        if (d.retry || d.extract_password) && pwd.is_empty() {
             self.message = Some("请输入密码".into());
             return;
         }
-        req.password = (!pwd.is_empty()).then_some(pwd);
+        if d.show_password() {
+            req.password = (!pwd.is_empty()).then_some(pwd);
+        } else if matches!(req.op, Op::Create(_)) {
+            req.password = None;
+        }
         req.policy = d.overwrite;
         if !d.retry {
             req.target = PathBuf::from(&value);
@@ -762,31 +811,88 @@ impl Mzip {
             self.message = Some(e);
         }
     }
-    fn modal(&self, title: &str, content: Div, foot: Div) -> Div {
+    fn primary(
+        &self,
+        id: &'static str,
+        cx: &Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let accent = self.c.accent;
+        let rgb = accent.to_rgb();
+        let linear = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let light =
+            0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b) > 0.179;
+        button(
+            id,
+            Palette {
+                hover: accent.opacity(0.88),
+                ..self.c
+            },
+            cx,
+            action,
+        )
+        .min_w(unit(88.))
+        .bg(accent)
+        .text_color(if light { black() } else { white() })
+        .font_weight(FontWeight::MEDIUM)
+    }
+
+    fn option(&self, icon: &'static str, label: &'static str, value: impl IntoElement) -> Div {
+        row()
+            .min_h(unit(34.))
+            .gap_2()
+            .flex_shrink_0()
+            .child(glyph(icon, 16., self.c.muted))
+            .child(div().flex_1().child(label))
+            .child(value)
+    }
+
+    fn modal(&self, symbol: &'static str, title: &str, content: Div, foot: Div) -> Div {
         let c = self.c;
         row()
             .absolute()
             .inset_0()
             .occlude()
             .justify_center()
-            .bg(rgba(0x00000057))
+            .bg(rgba(if c.dark { 0x00000080 } else { 0x10182847 }))
             .child(
                 col()
-                    .w(unit(535.))
+                    .w(unit(510.))
+                    .max_w(relative(0.94))
                     .max_h(relative(0.92))
                     .bg(c.card)
-                    .rounded_xl()
+                    .rounded(unit(12.))
                     .border_1()
                     .border_color(c.line)
                     .shadow_lg()
                     .overflow_hidden()
                     .child(
-                        div()
+                        row()
                             .px(unit(22.))
-                            .py(unit(17.))
-                            .text_size(unit(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title.to_owned()),
+                            .pt(unit(19.))
+                            .pb(unit(14.))
+                            .flex_shrink_0()
+                            .gap(unit(10.))
+                            .child(
+                                row()
+                                    .size(unit(32.))
+                                    .rounded_lg()
+                                    .bg(c.selection)
+                                    .justify_center()
+                                    .child(glyph(symbol, 20., c.accent)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(unit(17.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title.to_owned()),
+                            ),
                     )
                     .child(
                         div()
@@ -798,7 +904,12 @@ impl Mzip {
                             .child(content),
                     )
                     .child(
-                        foot.p(unit(14.))
+                        // GPUI clips overflow to the rectangular bounds, so round the footer itself.
+                        foot.px(unit(22.))
+                            .py(unit(13.))
+                            .border_t_1()
+                            .border_color(c.line)
+                            .rounded_b(unit(11.))
                             .bg(c.bg)
                             .flex_shrink_0()
                             .gap_2()
@@ -824,11 +935,11 @@ impl Mzip {
     }
     pub fn alert(&self, text: String, cx: &Context<Self>) -> Div {
         self.modal(
+            "info",
             "mzip",
             div().child(text),
             row().child(
-                button("ok", self.c, cx, |s, _, cx| s.dismiss(cx))
-                    .bg(self.c.selection)
+                self.primary("ok", cx, |s, _, cx| s.dismiss(cx))
                     .child("确定"),
             ),
         )
@@ -870,6 +981,7 @@ impl Mzip {
             j.request.op.title().to_owned()
         };
         self.modal(
+            j.request.op.icon(),
             &title,
             col()
                 .gap_3()
@@ -925,7 +1037,7 @@ impl Mzip {
         let d = self.dialog.as_ref().unwrap();
         let c = self.c;
         let r = &d.request;
-        let mut content = col().gap_2();
+        let mut content = col().gap(unit(12.));
         if let Some(hashes) = &d.hashes {
             content = content.child(
                 div()
@@ -952,35 +1064,79 @@ impl Mzip {
                             button(label, c, cx, move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                             })
+                            .child(glyph("copy", 15., c.muted))
                             .child("复制"),
                         ),
                 );
             }
             return self.modal(
+                r.op.icon(),
                 r.op.title(),
                 content.child(field(&d.value, c)),
                 row()
                     .child(button("close-hash", c, cx, |s, _, cx| s.dismiss(cx)).child("关闭"))
                     .child(
-                        button("match-hash", c, cx, |s, _, cx| s.submit(cx))
-                            .bg(c.selection)
+                        self.primary("match-hash", cx, |s, _, cx| s.submit(cx))
                             .child("比对"),
                     ),
             );
         }
+        if d.retry || !matches!(r.op, Op::Create(_) | Op::Color) {
+            let batch = r.batch.paths.len();
+            let scope = if batch > 1 {
+                format!("{batch} 个压缩包")
+            } else if r.names.is_empty() {
+                "全部内容".into()
+            } else {
+                format!("已选 {} 项", r.names.len())
+            };
+            let filename = r
+                .path
+                .file_name()
+                .unwrap_or(r.path.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            content = content.child(
+                row()
+                    .gap_2()
+                    .text_size(unit(13.))
+                    .text_color(c.muted)
+                    .child(glyph(
+                        if d.retry || matches!(r.op, Op::Extract) {
+                            "file-archive"
+                        } else {
+                            "file"
+                        },
+                        16.,
+                        c.muted,
+                    ))
+                    .child(div().flex_1().min_w_0().truncate().child(
+                        if matches!(r.op, Op::Extract) || d.retry {
+                            filename
+                        } else {
+                            r.path.display().to_string()
+                        },
+                    ))
+                    .when(!d.retry && matches!(r.op, Op::Extract), |row| {
+                        row.child(
+                            div()
+                                .text_size(unit(12.))
+                                .px_2()
+                                .py_0p5()
+                                .bg(c.bg)
+                                .rounded_md()
+                                .child(scope),
+                        )
+                    }),
+            );
+        }
         if d.retry {
-            content = content
-                .child(div().truncate().child(r.path.display().to_string()))
-                .child("需要密码或密码有误，请重新输入");
+            content = content.child(if r.password.is_some() {
+                "密码不正确，请重新输入"
+            } else {
+                "此压缩包需要密码"
+            });
         } else {
-            if !matches!(r.op, Op::Color | Op::Create(_)) {
-                content = content.child(
-                    div()
-                        .text_color(c.muted)
-                        .truncate()
-                        .child(r.path.display().to_string()),
-                );
-            }
             if let Op::Create(files) | Op::Add(files) = &r.op {
                 content = content.child(format!("已选择 {} 项", files.len()));
             }
@@ -1002,52 +1158,78 @@ impl Mzip {
                 r.op,
                 Op::Create(_) | Op::Rename | Op::Extract | Op::Transfer(_) | Op::Color | Op::Folder
             ) {
-                content = content.child(row().gap_2().child(field(&d.value, c).flex_1()).when(
-                    matches!(r.op, Op::Create(_) | Op::Extract | Op::Transfer(_)),
-                    |d| {
-                        d.child(
-                            button("browse", c, cx, |s, _, cx| {
-                                let d = s.dialog.as_ref().unwrap();
-                                let mut picker = rfd::FileDialog::new();
-                                let path = PathBuf::from(d.value.read(cx).text());
-                                if let Some(parent) = path.parent() {
-                                    picker = picker.set_directory(parent);
-                                }
-                                let selected = match d.request.op {
-                                    Op::Create(_) => picker
-                                        .set_file_name(
-                                            path.file_name().unwrap_or_default().to_string_lossy(),
-                                        )
-                                        .save_file(),
-                                    Op::Extract => picker.pick_folder(),
-                                    _ => picker.pick_file(),
-                                };
-                                if let Some(path) = selected {
-                                    set(&d.value, path.display().to_string(), cx);
-                                }
-                            })
-                            .child("浏览…"),
+                let label = match r.op {
+                    Op::Extract => "解压到",
+                    Op::Create(_) => "保存到",
+                    Op::Transfer(_) => "目标压缩包",
+                    Op::Rename => "新名称",
+                    Op::Folder => "文件夹名称",
+                    _ => "颜色值",
+                };
+                content = content.child(
+                    col()
+                        .gap(unit(6.))
+                        .child(
+                            div()
+                                .text_size(unit(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(label),
                         )
-                    },
-                ));
+                        .child(row().gap_2().child(field(&d.value, c).flex_1()).when(
+                            matches!(r.op, Op::Create(_) | Op::Extract | Op::Transfer(_)),
+                            |d| {
+                                d.child(
+                                    button("browse", c, cx, |s, _, cx| {
+                                        let d = s.dialog.as_ref().unwrap();
+                                        let mut picker = rfd::FileDialog::new();
+                                        let path = PathBuf::from(d.value.read(cx).text());
+                                        if let Some(parent) = path.parent() {
+                                            picker = picker.set_directory(parent);
+                                        }
+                                        let selected = match d.request.op {
+                                            Op::Create(_) => picker
+                                                .set_file_name(
+                                                    path.file_name()
+                                                        .unwrap_or_default()
+                                                        .to_string_lossy(),
+                                                )
+                                                .save_file(),
+                                            Op::Extract => picker.pick_folder(),
+                                            _ => picker.pick_file(),
+                                        };
+                                        if let Some(path) = selected {
+                                            set(&d.value, path.display().to_string(), cx);
+                                        }
+                                    })
+                                    .h(unit(34.))
+                                    .border_1()
+                                    .border_color(c.line)
+                                    .child(glyph("folder", 16., c.accent))
+                                    .child("浏览"),
+                                )
+                            },
+                        )),
+                );
             }
             if matches!(r.op, Op::Create(_)) {
                 content = content
-                    .child(self.setting("", "格式", "", self.select(Choice::Format, cx)))
-                    .child(self.setting("", "压缩级别", "", self.select(Choice::Level, cx)));
+                    .child(self.option("file-archive", "压缩格式", self.select(Choice::Format, cx)))
+                    .child(self.option(
+                        "sliders-horizontal",
+                        "压缩级别",
+                        self.select(Choice::Level, cx),
+                    ));
                 if d.format < 2 {
-                    content = content.child(self.setting(
-                        "",
+                    content = content.child(self.option(
+                        "copy",
                         "分卷大小（MB）",
-                        "",
                         field(&d.volume, c).w(unit(152.)),
                     ));
                 }
                 if d.format == 0 {
-                    content = content.child(self.setting(
-                        "",
+                    content = content.child(self.option(
+                        "file-text",
                         "压缩包注释",
-                        "",
                         field(&d.comment, c).w(unit(250.)),
                     ));
                 }
@@ -1084,44 +1266,63 @@ impl Mzip {
             }
             if matches!(r.op, Op::Extract) {
                 if r.batch.paths.len() > 1 {
-                    content = content.child(self.setting(
-                        "",
-                        &format!("批量解压 {} 个压缩包", r.batch.paths.len()),
-                        if d.merged() {
-                            "所有内容放入所选目录"
-                        } else {
-                            "每个压缩包使用独立目录"
-                        },
+                    content = content.child(self.option(
+                        "folder-plus",
+                        "批量解压方式",
                         self.select(Choice::BatchMode, cx),
                     ));
                 }
-                content = content.child(self.setting(
-                    "",
-                    if r.names.is_empty() {
-                        "全部解压"
-                    } else {
-                        "解压选中项"
-                    },
+                content = content.child(self.option(
+                    "copy",
                     "遇到同名文件时",
                     self.select(Choice::Overwrite, cx),
                 ));
             }
         }
-        if d.retry
-            || matches!(r.op, Op::Extract | Op::Add(_) | Op::Transfer(_))
-            || matches!(r.op, Op::Create(_)) && d.format < 2
-        {
-            content = content.child(field(&d.secret, c));
+        if d.show_password() {
+            let label = if d.retry || matches!(r.op, Op::Extract) {
+                "密码"
+            } else {
+                "密码（可选）"
+            };
+            content =
+                content.child(self.option("lock", label, field(&d.secret, c).w(relative(0.64))));
         }
+        let confirm = if d.retry {
+            "继续"
+        } else {
+            match r.op {
+                Op::Extract => "解压",
+                Op::Create(_) => "压缩",
+                Op::Delete => "删除",
+                Op::Add(_) => "添加",
+                Op::Transfer(true) => "移动",
+                Op::Transfer(false) => "复制",
+                Op::Folder => "新建",
+                Op::Rename => "重命名",
+                _ => "确定",
+            }
+        };
         self.modal(
-            r.op.title(),
+            if d.retry { "lock" } else { r.op.icon() },
+            if d.retry {
+                "输入密码"
+            } else {
+                r.op.title()
+            },
             content,
             row()
-                .child(button("cancel", c, cx, |s, _, cx| s.dismiss(cx)).child("取消"))
                 .child(
-                    button("submit", c, cx, |s, _, cx| s.submit(cx))
-                        .bg(c.selection)
-                        .child("确定"),
+                    button("cancel", c, cx, |s, _, cx| s.dismiss(cx))
+                        .min_w(unit(78.))
+                        .border_1()
+                        .border_color(c.line)
+                        .bg(c.card)
+                        .child("取消"),
+                )
+                .child(
+                    self.primary("submit", cx, |s, _, cx| s.submit(cx))
+                        .child(confirm),
                 ),
         )
     }
@@ -1177,6 +1378,37 @@ mod tests {
             assert!(!r.target.join("other.txt").exists());
         }
     }
+    #[test]
+    fn password_depends_on_selected_entries_and_loaded_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("sample.txt");
+        fs::write(&file, "example").unwrap();
+        let mut r = request(&tmp.path().join("sample.zip"));
+        r.target = r.path.clone();
+        r.op = Op::Create(vec![file]);
+        r.run(&TaskContext::new()).unwrap();
+        let mut tab = Tab::load(r.path.clone(), None, r.encoding).unwrap();
+        r.op = Op::Extract;
+        assert!(!r.needs_extract_password(&tab));
+        let mut locked = tab.files[0].clone();
+        locked.is_encrypted = true;
+        locked.name = "docs/locked.txt".into();
+        tab.files.push(locked);
+        assert!(r.needs_extract_password(&tab));
+        r.names = vec!["sample.txt".into()];
+        assert!(!r.needs_extract_password(&tab));
+        r.names = vec!["docs".into()];
+        assert!(r.needs_extract_password(&tab));
+        r.password = Some("example".into());
+        assert!(!r.needs_extract_password(&tab));
+        r.password = None;
+        r.batch.paths = vec![r.path.clone(), tmp.path().join("second.zip")].into();
+        assert!(!r.needs_extract_password(&tab));
+        r.batch.paths = Default::default();
+        r.path = tmp.path().join("another.zip");
+        assert!(!r.needs_extract_password(&tab));
+    }
+
     #[test]
     fn unsafe_rename_rejected() {
         for raw in ["", "..", "../out", "a/b", r"a\b", "C:/a"] {

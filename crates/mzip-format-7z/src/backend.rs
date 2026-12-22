@@ -478,7 +478,29 @@ fn list_entries(archive: &Path, password: Option<&str>) -> Result<Vec<ArchiveEnt
         password.map_or_else(Password::empty, Password::new),
         &TaskContext::new(),
     )?;
-    Ok(reader.archive().files.iter().map(to_core_entry).collect())
+    // 7z 的加密标记在数据块上。目录和空流可能没有对应的数据块。
+    let archive = reader.archive();
+    Ok(archive
+        .files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            let encrypted = archive
+                .stream_map
+                .file_block_index
+                .get(index)
+                .copied()
+                .flatten()
+                .and_then(|i| archive.blocks.get(i))
+                .is_some_and(|block| {
+                    block
+                        .coders
+                        .iter()
+                        .any(|coder| coder.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
+                });
+            to_core_entry(file, encrypted)
+        })
+        .collect())
 }
 
 fn test_entries(
@@ -1164,7 +1186,7 @@ fn entry_modified(entry: &SzEntry) -> Option<u64> {
 }
 
 /// sevenz 条目 → core 条目。目录名补 `/` 结尾，与 ZIP 后端口径一致。
-fn to_core_entry(e: &SzEntry) -> ArchiveEntry {
+fn to_core_entry(e: &SzEntry, is_encrypted: bool) -> ArchiveEntry {
     let mut name = e.name.clone();
     if e.is_directory && !name.ends_with('/') {
         name.push('/');
@@ -1181,6 +1203,6 @@ fn to_core_entry(e: &SzEntry) -> ArchiveEntry {
         compressed_size: e.compressed_size,
         modified,
         crc32: e.has_crc.then_some(u32::try_from(e.crc).unwrap_or(0)),
-        is_encrypted: false,
+        is_encrypted,
     }
 }

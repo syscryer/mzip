@@ -8,6 +8,7 @@ macro_rules! icons {
     ($($name:literal),*) => {
         const ASSETS:&[(&str,&[u8])]=&[
             ("download", include_bytes!("../assets/icons/download.svg")),
+            ("copy",include_bytes!("../assets/icons/copy.svg")),
             ("lock", include_bytes!("../assets/icons/lock.svg")),
             ("mzip.png",include_bytes!("../../../installer/icons/m-48.png")),
             ("keyboard",include_bytes!("../assets/icons/settings-keyboard.svg")),
