@@ -12,6 +12,32 @@
 
 mzip 提供 GPUI 桌面界面和命令行工具。当前源码支持 Windows 资源管理器右键菜单、macOS Finder 快速操作和 Linux 文件管理器菜单。压缩和解压由程序内置的 Rust 后端完成，无需安装其他压缩软件。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/browse-dark.png">
+  <img src="docs/screenshots/browse.png" alt="Windows 版 mzip 浏览海岸旅行.zip，显示文件夹、文件大小、类型和修改日期">
+</picture>
+
+<details>
+<summary>查看更多 Windows 版截图 · 压缩、解压与外观设置</summary>
+
+**创建压缩包**　选择格式和压缩级别，按需设置分卷大小、注释和密码。
+
+<p align="center">
+  <img src="docs/screenshots/compress.png" width="510" alt="将照片文件夹压缩为 ZIP，使用标准压缩级别，不分卷">
+</p>
+
+**解压文件**　选择目标目录和同名文件处理方式。解压未加密的文件时，窗口会隐藏密码框。
+
+<p align="center">
+  <img src="docs/screenshots/extract.png" width="510" alt="深色模式下解压海岸旅行.zip 的全部内容，遇到同名文件时自动重命名">
+</p>
+
+**自定义外观**　切换主题和强调色，调整背景质感、界面缩放和列表密度。
+
+![外观设置页选用了深蓝主题、紫罗兰强调色和 Mica 背景](docs/screenshots/appearance.png)
+
+</details>
+
 ## 主要功能
 
 - 在多个标签页浏览目录和压缩包，搜索、排序并选择文件解压。
