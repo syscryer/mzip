@@ -1,6 +1,6 @@
 [package]
 name = "mzip-cli"
-version = "0.1.1"
+version = "0.1.2"
 description = "mzip 启动参数与右键操作统一入口"
 edition.workspace = true
 license.workspace = true

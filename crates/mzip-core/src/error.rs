@@ -77,10 +77,24 @@ pub enum MzipError {
 impl MzipError {
     /// 包装 IO 错误并附加上下文。
     pub fn io(context: impl Into<String>, source: io::Error) -> Self {
+        let context = context.into();
+        let context = if source.kind() == io::ErrorKind::StorageFull {
+            format!("{context}，磁盘空间不足")
+        } else {
+            context
+        };
         MzipError::Io {
-            context: context.into(),
+            context,
             source: Some(Box::new(source)),
         }
+    }
+
+    /// 底层写入错误是否由磁盘空间不足导致。
+    #[must_use]
+    pub fn is_storage_full(&self) -> bool {
+        self.source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .is_some_and(|error| error.kind() == io::ErrorKind::StorageFull)
     }
 
     /// 构造“路径不存在”错误。
@@ -141,10 +155,7 @@ impl Error for MzipError {
 
 impl From<io::Error> for MzipError {
     fn from(source: io::Error) -> Self {
-        MzipError::Io {
-            context: "IO 错误".to_string(),
-            source: Some(Box::new(source)),
-        }
+        Self::io("IO 错误", source)
     }
 }
 

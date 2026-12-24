@@ -405,7 +405,7 @@ fn main() {
             }),
             ..Default::default()
         };
-        let _window = match cx.open_window(options, |window, cx| {
+        let main_window = match cx.open_window(options, |window, cx| {
             cx.new(|cx| Mzip::new(window, cx, args, deferred_show))
         }) {
             Ok(window) => window,
@@ -418,7 +418,7 @@ fn main() {
         #[cfg(unix)]
         cx.spawn(async move |cx| {
             while let Ok(file) = receive.recv().await {
-                if _window
+                if main_window
                     .update(cx, |s, w, cx| {
                         s.settings = None;
                         s.popup = None;
@@ -434,7 +434,7 @@ fn main() {
         })
         .detach();
         if cfg!(target_os = "macos") {
-            app_menu::install(_window, cx);
+            app_menu::install(main_window, cx);
         }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

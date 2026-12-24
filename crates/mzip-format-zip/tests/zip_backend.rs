@@ -2590,3 +2590,142 @@ fn password_prompt_precedes_plain_output_in_mixed_zip() {
     backend().extract(&path, &out, &plain, &ctx).unwrap();
     assert_eq!(fs::read(out.join("plain.txt")).unwrap(), b"public");
 }
+
+#[test]
+fn transfer_copy_is_source_to_destination_and_retains_comment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("source.zip");
+    let dest = tmp.path().join("destination.zip");
+    tree_archive(&src);
+    let before = read_file(&src);
+    let mut writer = zip::ZipWriter::new(fs::File::create(&dest).unwrap());
+    writer.set_comment("note").unwrap();
+    writer.finish().unwrap();
+    let ctx = TaskContext::new();
+    backend()
+        .copy_entries(
+            &src,
+            &dest,
+            &["d".into(), "d/b.txt".into()],
+            None,
+            None,
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(read_file(&src), before);
+    let archive = zip::ZipArchive::new(fs::File::open(&dest).unwrap()).unwrap();
+    assert_eq!(archive.comment(), b"note");
+    assert!(archive.file_names().any(|s| s == "d/b.txt"));
+    assert!(archive.file_names().any(|s| s == "d/c/c.txt"));
+    assert!(!archive.file_names().any(|s| s == "a.txt"));
+}
+
+#[test]
+fn transfer_move_failure_leaves_both_zip_files_intact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("source.zip");
+    let dest = tmp.path().join("destination.zip");
+    tree_archive(&src);
+    craft_archive(&dest, &[("d", b"file")]);
+    let before = (read_file(&src), read_file(&dest));
+    let ctx = TaskContext::new();
+    for names in [
+        vec!["d/b.txt".into()],
+        vec!["a.txt".into(), "missing".into()],
+        vec!["a.txt".into(), String::new()],
+    ] {
+        assert!(
+            backend()
+                .move_entries(&src, &dest, &names, None, None, &ctx)
+                .is_err()
+        );
+        assert_eq!((read_file(&src), read_file(&dest)), before);
+    }
+    assert!(
+        backend()
+            .move_entries(&src, &src, &[], None, None, &ctx)
+            .is_err()
+    );
+    assert!(
+        backend()
+            .rename_entry(&src, "a.txt", "d", None, &ctx)
+            .is_err()
+    );
+    assert_eq!(read_file(&src), before.0);
+}
+
+#[test]
+fn transfer_cancel_during_source_rewrite_does_not_publish_destination() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("source.zip");
+    let dest = tmp.path().join("destination.zip");
+    tree_archive(&src);
+    craft_archive(&dest, &[("seed", b"file")]);
+    let before = (read_file(&src), read_file(&dest));
+    let token = CancelToken::new();
+    let cancel = token.clone();
+    let ctx = TaskContext::with(
+        Arc::new(move |p| {
+            if p.current.as_deref() == Some("a.txt") {
+                cancel.cancel();
+            }
+        }),
+        token,
+    );
+    let result = backend().move_entries(&src, &dest, &["d".into()], None, None, &ctx);
+    assert!(matches!(result, Err(MzipError::Cancelled)));
+    assert_eq!((read_file(&src), read_file(&dest)), before);
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn transfer_keeps_aes_entries_encrypted_and_readable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("source.zip");
+    let dest = tmp.path().join("destination.zip");
+    let input = tmp.path().join("example");
+    fs::write(&input, b"example").unwrap();
+    let ctx = TaskContext::new();
+    let options = CreateOptions {
+        password: Some("test-only".into()),
+        ..CreateOptions::default()
+    };
+    backend().create(&src, &[input], &options, &ctx).unwrap();
+    craft_archive(&dest, &[("seed", b"file")]);
+    backend()
+        .move_entries(&src, &dest, &["example".into()], None, None, &ctx)
+        .unwrap();
+    assert!(matches!(
+        backend().test(&dest, &ctx),
+        Err(MzipError::PasswordRequired { .. })
+    ));
+    backend()
+        .test_with_password(&dest, options.password.as_deref(), &ctx)
+        .unwrap();
+    assert_eq!(names(&backend(), &src), Vec::<String>::new());
+}
+
+#[cfg(windows)]
+#[test]
+fn transfer_move_rolls_back_when_source_is_locked_by_another_program() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("source.zip");
+    let dest = other.path().join("destination.zip");
+    tree_archive(&src);
+    craft_archive(&dest, &[("seed", b"file")]);
+    let before = (read_file(&src), read_file(&dest));
+    let _lock = fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&src)
+        .unwrap();
+    let result =
+        backend().move_entries(&src, &dest, &["d".into()], None, None, &TaskContext::new());
+    assert!(matches!(result, Err(MzipError::Io { .. })));
+    assert_eq!((read_file(&src), read_file(&dest)), before);
+    for dir in [tmp, other] {
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}

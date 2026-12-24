@@ -19,6 +19,7 @@ pub mod options;
 pub mod path;
 pub mod progress;
 pub mod storage;
+pub mod transfer;
 pub mod volume;
 
 pub use backend::{ArchiveBackend, ExtractSummary, SkippedEntry};

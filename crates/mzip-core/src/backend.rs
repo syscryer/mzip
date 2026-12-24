@@ -204,8 +204,8 @@ pub trait ArchiveBackend: Send + Sync {
         )))
     }
 
-    /// 在压缩包内复制条目（同包内复制为副本；跨包时把 `dest_archive` 的
-    /// 条目复制进 `archive`），并重写目标归档。
+    /// 在压缩包内复制条目（同包内复制为副本；跨包时把 `archive` 的
+    /// 条目复制进 `dest_archive`），并重写目标归档。
     ///
     /// - `names` 为源包内的条目完整路径（目录含整棵子树）；
     /// - `dest_archive` 等于 `archive` 时为同包复制，副本名由 `new_name`

@@ -126,6 +126,23 @@ pub(crate) fn split_into_volumes(
     replace_base: bool,
     ctx: &TaskContext,
 ) -> Result<(), MzipError> {
+    let staged = stage_volumes(single, base, volume_size, replace_base, ctx)?;
+    mzip_core::storage::publish_file_set(&staged.replacements, &staged.obsolete)
+}
+
+pub(crate) struct StagedVolumes {
+    _staging: tempfile::TempDir,
+    pub replacements: Vec<(PathBuf, PathBuf)>,
+    pub obsolete: Vec<PathBuf>,
+}
+
+pub(crate) fn stage_volumes(
+    single: &Path,
+    base: &Path,
+    volume_size: u64,
+    replace_base: bool,
+    ctx: &TaskContext,
+) -> Result<StagedVolumes, MzipError> {
     debug_assert!(volume_size >= MIN_VOLUME_SIZE);
     let parent = base
         .parent()
@@ -173,7 +190,11 @@ pub(crate) fn split_into_volumes(
     if replace_base && base.exists() {
         obsolete.push(base.to_path_buf());
     }
-    mzip_core::storage::publish_file_set(&replacements, &obsolete)
+    Ok(StagedVolumes {
+        _staging: staging,
+        replacements,
+        obsolete,
+    })
 }
 
 /// 切分主循环：按卷逐个写出，每卷写满 `volume_size`（末卷为余量）。

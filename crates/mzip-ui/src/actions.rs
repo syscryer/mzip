@@ -88,6 +88,34 @@ fn single_name(value: &Path) -> Result<(), MzipError> {
     Ok(())
 }
 impl Request {
+    fn transfer_extension(&self) -> &'static str {
+        if mzip_core::ArchiveFormat::detect(&self.path) == Some(mzip_core::ArchiveFormat::SevenZ) {
+            "7z"
+        } else {
+            "zip"
+        }
+    }
+
+    fn validate_transfer(&self) -> Result<(), MzipError> {
+        let extension = self.transfer_extension();
+        let invalid = |message| MzipError::InvalidInput {
+            path: self.target.clone(),
+            message,
+        };
+        if !self
+            .target
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+            || !self.target.is_file()
+        {
+            return Err(invalid(format!("请选择已有的 .{extension} 压缩包")));
+        }
+        if self.path.canonicalize()? == self.target.canonicalize()? {
+            return Err(invalid("请选择另一个目标压缩包".into()));
+        }
+        Ok(())
+    }
+
     /// 只查看已加载的目录。外部入口和批量任务由后端按需请求密码。
     fn needs_extract_password(&self, tab: &Tab) -> bool {
         if !matches!(self.op, Op::Extract)
@@ -208,11 +236,14 @@ impl Request {
                     backend(path)?.remove_entries(path, names, password, ctx)?;
                 }
             }
-            Op::Transfer(true) => {
-                backend(path)?.move_entries(path, target, names, None, password, ctx)?;
-            }
-            Op::Transfer(false) => {
-                backend(path)?.copy_entries(path, target, names, None, password, ctx)?;
+            Op::Transfer(moving) => {
+                self.validate_transfer()?;
+                let format = backend(path)?;
+                if *moving {
+                    format.move_entries(path, target, names, None, password, ctx)?;
+                } else {
+                    format.copy_entries(path, target, names, None, password, ctx)?;
+                }
             }
             Op::Color => unreachable!(),
         }
@@ -257,7 +288,7 @@ impl Dialog {
     fn show_password(&self) -> bool {
         self.retry
             || self.extract_password
-            || matches!(self.request.op, Op::Add(_) | Op::Transfer(_))
+            || matches!(self.request.op, Op::Add(_))
             || matches!(self.request.op, Op::Create(_)) && self.format < 2
     }
 
@@ -1140,6 +1171,20 @@ impl Mzip {
             if let Op::Create(files) | Op::Add(files) = &r.op {
                 content = content.child(format!("已选择 {} 项", files.len()));
             }
+            if let Op::Transfer(moving) = r.op {
+                let hint = if moving {
+                    "移动成功后会从源包移除所选项"
+                } else {
+                    "复制后保留源包内容"
+                };
+                content = content.child(div().text_color(c.muted).text_size(unit(13.)).child(
+                    format!(
+                        "已选 {} 项 · 请选择另一个 .{} 压缩包，{hint}",
+                        r.names.len(),
+                        r.transfer_extension()
+                    ),
+                ));
+            }
             if let Op::Delete = r.op {
                 content = content.child(format!(
                     "确定删除这 {} 项？{}",
@@ -1195,6 +1240,12 @@ impl Mzip {
                                                 )
                                                 .save_file(),
                                             Op::Extract => picker.pick_folder(),
+                                            Op::Transfer(_) => {
+                                                let ext = d.request.transfer_extension();
+                                                picker
+                                                    .add_filter(format!("{ext} 压缩包"), &[ext])
+                                                    .pick_file()
+                                            }
                                             _ => picker.pick_file(),
                                         };
                                         if let Some(path) = selected {
@@ -1404,11 +1455,28 @@ mod tests {
         r.password = None;
         r.batch.paths = vec![r.path.clone(), tmp.path().join("second.zip")].into();
         assert!(!r.needs_extract_password(&tab));
-        r.batch.paths = Default::default();
+        r.batch.paths = std::sync::Arc::default();
         r.path = tmp.path().join("another.zip");
         assert!(!r.needs_extract_password(&tab));
     }
 
+    #[test]
+    fn transfer_target_must_be_another_existing_archive_of_the_same_type() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("a.7z");
+        fs::write(&src, b"").unwrap();
+        let mut req = request(&src);
+        req.op = Op::Transfer(true);
+        for name in ["a.7z", "b.zip", "b.7z.001"] {
+            req.target = tmp.path().join(name);
+            fs::write(&req.target, b"").unwrap();
+            assert!(req.validate_transfer().is_err());
+        }
+        req.target = tmp.path().join("b.7Z");
+        assert!(req.validate_transfer().is_err());
+        fs::write(&req.target, b"").unwrap();
+        req.validate_transfer().unwrap();
+    }
     #[test]
     fn unsafe_rename_rejected() {
         for raw in ["", "..", "../out", "a/b", r"a\b", "C:/a"] {

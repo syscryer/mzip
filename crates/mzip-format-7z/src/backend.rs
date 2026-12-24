@@ -13,6 +13,7 @@ use mzip_core::format::ArchiveFormat;
 use mzip_core::options::{CreateOptions, ExtractOptions, OverwritePolicy};
 use mzip_core::path::{restore_modified_time, sanitize_entry_path};
 use mzip_core::progress::{Progress, ProgressPhase, TaskContext};
+use mzip_core::storage::{sync_output, temporary_output};
 use sevenz_rust2::Error as SzError;
 use sevenz_rust2::SourceReader;
 use sevenz_rust2::{ArchiveEntry as SzEntry, ArchiveReader, ArchiveWriter, Password};
@@ -94,16 +95,17 @@ impl ArchiveBackend for SevenZBackend {
         let parent = final_output.parent().unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent)
             .map_err(|e| MzipError::io(format!("创建输出目录失败：{}", parent.display()), e))?;
-        let tmp = temp_sibling(&final_output);
-        let result = write_single_archive(&tmp, inputs, options, ctx).and_then(|()| {
+        let files = collect_inputs(inputs, ctx)?;
+        let tmp = temporary_output(&final_output)?;
+        write_single_archive(&tmp, &files, options, ctx).and_then(|()| {
+            ctx.check_cancel()?;
             if let Some(volume_size) = options.volume {
                 volume::split_into_volumes(&tmp, &final_output, volume_size, true, ctx)
             } else {
+                sync_output(&tmp)?;
                 fs::rename(&tmp, &final_output).map_err(|e| MzipError::io("移动 7z 压缩包失败", e))
             }
-        });
-        let _ = fs::remove_file(&tmp);
-        result
+        })
     }
 
     fn test(&self, archive: &Path, ctx: &TaskContext) -> Result<(), MzipError> {
@@ -132,14 +134,12 @@ impl ArchiveBackend for SevenZBackend {
         // 判定口径与解压条目选择一致：目录选择器（带/不带尾部 `/`）删除
         // 整棵子树，空字符串选择器删除整包，未命中静默忽略（幂等）。
         let selector = delete_selector(names);
-        let tmp = temp_sibling(archive);
+        let tmp = temporary_output(archive)?;
         // sevenz-rust2 没有原始数据复制：重写 = 保留条目全部解压后重新
         // 压缩（性能限制见 lib.rs）。reader 的文件句柄在 rewrite 内释放，
         // 成功后才替换原压缩包，失败/取消原包保持不变。
         let rewrite = rewrite_archive(archive, &tmp, &selector, None, password, ctx);
-        let result = rewrite.and_then(|()| publish_rewrite(&tmp, archive, ctx));
-        let _ = fs::remove_file(&tmp);
-        result
+        rewrite.and_then(|()| publish_rewrite(&tmp, archive, ctx))
     }
 
     fn rename_entry(
@@ -198,13 +198,10 @@ impl ArchiveBackend for SevenZBackend {
                 "7z 追加条目不支持输出分卷（仅分卷包按原分卷大小重切）".to_owned(),
             ));
         }
-        let tmp = temp_sibling(archive);
-        // 整包重写：保留条目解压后重新压缩 + 新条目按创建语义写入
-        // （性能限制与删除一致，见 lib.rs）。失败/取消原包保持不变。
-        let rewrite = rewrite_add_entries(archive, &tmp, inputs, options, ctx);
-        let result = rewrite.and_then(|()| publish_rewrite(&tmp, archive, ctx));
-        let _ = fs::remove_file(&tmp);
-        result
+        let files = collect_inputs(inputs, ctx)?;
+        let tmp = temporary_output(archive)?;
+        let rewrite = rewrite_add_entries(archive, &tmp, &files, options, ctx);
+        rewrite.and_then(|()| publish_rewrite(&tmp, archive, ctx))
     }
 }
 
@@ -243,11 +240,10 @@ pub(crate) fn replace_entry_prefix(name: &str, from: &str, to: &str) -> String {
 /// 写临时单包：AES 密码与固实选项在此生效。
 fn write_single_archive(
     tmp: &Path,
-    inputs: &[PathBuf],
+    files: &[(PathBuf, String)],
     options: &CreateOptions,
     ctx: &TaskContext,
 ) -> Result<(), MzipError> {
-    let files = collect_inputs(inputs, ctx)?;
     let mut writer = ArchiveWriter::create(tmp).map_err(|e| {
         MzipError::io(
             format!("创建 7z 临时文件失败：{}", tmp.display()),
@@ -282,7 +278,7 @@ fn write_single_archive(
             bytes_written: 0,
             current: files.first().map(|(_, name)| name.clone()),
         });
-        push_solid(&mut writer, &files, ctx)?;
+        push_solid(&mut writer, files, ctx)?;
         ctx.emit(&Progress {
             phase: ProgressPhase::Finalizing,
             entries_total: Some(entries_total),
@@ -472,6 +468,22 @@ fn open_reader(
     ArchiveReader::new(volume::source(archive, ctx)?, password).map_err(|e| map_error(e, archive))
 }
 
+fn encrypted_stream(archive: &sevenz_rust2::Archive, index: usize) -> bool {
+    archive
+        .stream_map
+        .file_block_index
+        .get(index)
+        .copied()
+        .flatten()
+        .and_then(|i| archive.blocks.get(i))
+        .is_some_and(|block| {
+            block
+                .coders
+                .iter()
+                .any(|coder| coder.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
+        })
+}
+
 fn list_entries(archive: &Path, password: Option<&str>) -> Result<Vec<ArchiveEntry>, MzipError> {
     let reader = open_reader(
         archive,
@@ -484,22 +496,7 @@ fn list_entries(archive: &Path, password: Option<&str>) -> Result<Vec<ArchiveEnt
         .files
         .iter()
         .enumerate()
-        .map(|(index, file)| {
-            let encrypted = archive
-                .stream_map
-                .file_block_index
-                .get(index)
-                .copied()
-                .flatten()
-                .and_then(|i| archive.blocks.get(i))
-                .is_some_and(|block| {
-                    block
-                        .coders
-                        .iter()
-                        .any(|coder| coder.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
-                });
-            to_core_entry(file, encrypted)
-        })
+        .map(|(index, file)| to_core_entry(file, encrypted_stream(archive, index)))
         .collect())
 }
 
@@ -532,6 +529,19 @@ pub(crate) fn publish_rewrite(
     ctx: &TaskContext,
 ) -> Result<(), MzipError> {
     ctx.check_cancel()?;
+    if let Some(staged) = stage_split(tmp, archive, ctx)? {
+        return mzip_core::storage::publish_file_set(&staged.replacements, &staged.obsolete);
+    }
+    sync_output(tmp)?;
+    ctx.check_cancel()?;
+    fs::rename(tmp, archive).map_err(|e| MzipError::io("移动 7z 压缩包失败", e))
+}
+
+pub(crate) fn stage_split(
+    tmp: &Path,
+    archive: &Path,
+    ctx: &TaskContext,
+) -> Result<Option<volume::StagedVolumes>, MzipError> {
     if volume::is_first_volume(archive) {
         let base = volume::volume_base(archive);
         if volume::volume_path(&base, 2).try_exists()? {
@@ -541,10 +551,10 @@ pub(crate) fn publish_rewrite(
                     "无法按小于 1024 字节的卷大小重写 7z".into(),
                 ));
             }
-            return volume::split_into_volumes(tmp, &base, size, false, ctx);
+            return volume::stage_volumes(tmp, &base, size, false, ctx).map(Some);
         }
     }
-    fs::rename(tmp, archive).map_err(|e| MzipError::io("移动 7z 压缩包失败", e))
+    Ok(None)
 }
 
 fn extract_entries(
@@ -575,7 +585,12 @@ fn extract_entries(
             });
         }
     }
-    let declared_total: u64 = selected.iter().map(|e| e.size).sum();
+    let declared_total = selected
+        .iter()
+        .try_fold(0_u64, |total, entry| total.checked_add(entry.size))
+        .ok_or_else(|| MzipError::LimitExceeded {
+            message: "归档声明的展开总大小溢出".into(),
+        })?;
     if let Some(max) = options.limits.max_total_size {
         if declared_total > max {
             return Err(MzipError::LimitExceeded {
@@ -693,25 +708,11 @@ fn resolve_output(
     }
 }
 
-/// 同目录临时文件路径（`.` 前缀 + `.mzip-tmp` 后缀），供"先写临时、
-/// 成功后原子替换"的输出策略。
-pub(crate) fn temp_sibling(final_output: &Path) -> PathBuf {
-    final_output.with_file_name(format!(
-        ".{}.mzip-tmp",
-        final_output.file_name().map_or_else(
-            || "archive.7z".to_owned(),
-            |n| n.to_string_lossy().into_owned()
-        )
-    ))
-}
-
 /// 把 `archive` 中未命中删除集合的条目全部解压并重新压缩到 `tmp`
 ///
 /// 性能限制：sevenz-rust2 没有原始数据复制，重写等价于整包解压 +
 /// 重新创建，大压缩包删除条目的耗时接近重新创建；条目的时间戳等
-/// 属性随元数据保留。加密压缩包在打开阶段即返回 `PasswordRequired`
-/// （删除接口不携带密码）。
-#[allow(clippy::too_many_arguments)] // 删除/重命名/复制共用的重写内核
+/// 属性随元数据保留。
 pub(crate) fn rewrite_archive(
     archive: &Path,
     tmp: &Path,
@@ -720,30 +721,59 @@ pub(crate) fn rewrite_archive(
     password: Option<&str>,
     ctx: &TaskContext,
 ) -> Result<(), MzipError> {
-    let password = match password {
-        Some(p) => Password::new(p),
-        None => Password::empty(),
-    };
-    // 加密续写：删除 / 重命名加密包后，重写产物保持 AES 加密属性
-    // （空口令 = 未加密包，不设置内容加密）
-    let password_supplied = !password.is_empty();
-    let aes_password = password_supplied.then(|| password.clone());
-    let mut reader = open_reader(archive, password, ctx)?;
+    let mut reader = open_reader(
+        archive,
+        password.map_or_else(Password::empty, Password::new),
+        ctx,
+    )?;
+    let writer = write_existing(archive, &mut reader, tmp, selector, rename, password, ctx)?;
+    writer
+        .finish()
+        .map_err(|e| MzipError::io("完成 7z 压缩包失败", std::io::Error::other(e.to_string())))?;
+    Ok(())
+}
+
+fn configure_writer(writer: &mut ArchiveWriter<fs::File>, password: Option<&str>) {
+    let mut methods = Vec::with_capacity(2);
+    if let Some(password) = password {
+        methods.push(AesEncoderOptions::new(Password::new(password)).into());
+    }
+    methods.push(EncoderMethod::LZMA2.into());
+    writer.set_content_methods(methods);
+}
+
+// 两端共用的密码可能只属于其中一端。保留原条目的加密状态，避免把另一个包的明文文件一并加密。
+fn write_existing(
+    archive: &Path,
+    reader: &mut ArchiveReader<mzip_core::volume::VolumeReader>,
+    tmp: &Path,
+    selector: &ExtractOptions,
+    rename: Option<(&str, &str)>,
+    password: Option<&str>,
+    ctx: &TaskContext,
+) -> Result<ArchiveWriter<fs::File>, MzipError> {
+    let metadata = reader.archive();
+    let encrypted = metadata
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| encrypted_stream(metadata, *index))
+        .map(|(_, entry)| entry.name.clone())
+        .collect::<std::collections::HashSet<_>>();
+    if !encrypted.is_empty() && password.is_none_or(str::is_empty) {
+        return Err(MzipError::PasswordRequired {
+            path: archive.to_owned(),
+        });
+    }
     let mut writer = ArchiveWriter::create(tmp).map_err(|e| {
         MzipError::io(
             format!("创建 7z 临时文件失败：{}", tmp.display()),
             std::io::Error::other(e.to_string()),
         )
     })?;
-    if let Some(pw) = aes_password {
-        writer.set_content_methods(vec![
-            AesEncoderOptions::new(pw).into(),
-            EncoderMethod::LZMA2.into(),
-        ]);
-    }
-    // 重写产物保持原包「头加密」属性（头明文的原包重写后文件名仍可见）
-    writer.set_encrypt_header(password_supplied && header_encrypted(archive, ctx)?);
-
+    let protected_header = password.is_some() && header_encrypted(archive, ctx)?;
+    writer.set_encrypt_header(protected_header);
+    let mut protected_stream = false;
     // for_each_entries 的回调签名是 sevenz 的 Result，错误经槽位传出。
     let mut abort: Option<MzipError> = None;
     let deleted = selector.entry_matcher();
@@ -763,26 +793,20 @@ pub(crate) fn rewrite_archive(
             }
             return Ok(true);
         }
-        // 重命名映射：目录子树整体换前缀（rename = (from, to)）
-        if let Some((from, to)) = rename {
-            if name_matches(&entry.name, from) {
-                let mut renamed = entry.clone();
-                renamed.name = replace_entry_prefix(&entry.name, from, to);
-                let push = if entry.is_directory || entry.is_anti_item {
-                    drain(data, ctx).and_then(|()| push_entry(&mut writer, &renamed, None))
-                } else {
-                    push_entry(&mut writer, &renamed, Some(data))
-                };
-                return match push {
-                    Ok(()) => Ok(true),
-                    Err(e) => {
-                        abort = Some(e);
-                        Ok(false)
-                    }
-                };
-            }
+        let protect = encrypted.contains(&entry.name);
+        if protect != protected_stream {
+            configure_writer(&mut writer, if protect { password } else { None });
+            protected_stream = protect;
         }
-        // 保留条目：目录与反条目不带数据流复制；普通文件解压后重新压缩。
+        let mut renamed;
+        let entry = match rename {
+            Some((from, to)) if name_matches(&entry.name, from) => {
+                renamed = entry.clone();
+                renamed.name = replace_entry_prefix(&entry.name, from, to);
+                &renamed
+            }
+            _ => entry,
+        };
         let push = if entry.is_directory || entry.is_anti_item {
             drain(data, ctx).and_then(|()| push_entry(&mut writer, entry, None))
         } else {
@@ -800,10 +824,11 @@ pub(crate) fn rewrite_archive(
         return Err(err);
     }
     iter.map_err(|e| map_error(e, archive))?;
-    writer
-        .finish()
-        .map_err(|e| MzipError::io("完成 7z 压缩包失败", std::io::Error::other(e.to_string())))?;
-    Ok(())
+    // 后续追加的内容和加密文件名均使用本次提供的密码。
+    if password.is_some() && !protected_stream {
+        configure_writer(&mut writer, password);
+    }
+    Ok(writer)
 }
 
 /// `ArchiveWriter::push_archive_entry` 的错误映射包装。
@@ -830,11 +855,11 @@ fn push_entry(
 ///   阶段即返回 `PasswordRequired` / `WrongPassword`；
 /// - 性能限制与删除一致（无原始数据复制，整包解压 + 重新压缩）；重写后
 ///   原固实块的块结构不保留（条目改为独立压缩），条目顺序可能与原包不同；
-/// - 与保留条目同名的新条目直接追加（7z 允许重名，解压时后者覆盖前者）。
-fn rewrite_add_entries(
+/// - 写入前检查本批条目和原包内的重名冲突。
+pub(crate) fn rewrite_add_entries(
     archive: &Path,
     tmp: &Path,
-    inputs: &[PathBuf],
+    files: &[(PathBuf, String)],
     options: &CreateOptions,
     ctx: &TaskContext,
 ) -> Result<(), MzipError> {
@@ -843,57 +868,38 @@ fn rewrite_add_entries(
         None => Password::empty(),
     };
     let mut reader = open_reader(archive, password, ctx)?;
-    let files = collect_inputs(inputs, ctx)?;
-    let mut writer = ArchiveWriter::create(tmp).map_err(|e| {
-        MzipError::io(
-            format!("创建 7z 临时文件失败：{}", tmp.display()),
-            std::io::Error::other(e.to_string()),
-        )
-    })?;
-    if let Some(password) = &options.password {
-        writer.set_content_methods(vec![
-            AesEncoderOptions::new(Password::new(password)).into(),
-            EncoderMethod::LZMA2.into(),
-        ]);
-    }
-    // 追加重写同样保持原包「头加密」属性
-    writer.set_encrypt_header(options.password.is_some() && header_encrypted(archive, ctx)?);
-
-    // 保留全部原条目：目录/反条目无数据流复制，普通文件解压后重新压缩。
-    // for_each_entries 的回调签名是 sevenz 的 Result，错误经槽位传出。
-    let mut abort: Option<MzipError> = None;
-    let iter = reader.for_each_entries(|entry, data| {
-        if abort.is_some() {
-            return Ok(false);
-        }
-        if let Err(e) = ctx.check_cancel() {
-            abort = Some(e);
-            return Ok(false);
-        }
-        let push = if entry.is_directory || entry.is_anti_item {
-            drain(data, ctx).and_then(|()| push_entry(&mut writer, entry, None))
-        } else {
-            push_entry(&mut writer, entry, Some(data))
-        };
-        match push {
-            Ok(()) => Ok(true),
-            Err(e) => {
-                abort = Some(e);
-                Ok(false)
+    let existing = reader
+        .archive()
+        .files
+        .iter()
+        .map(|entry| {
+            if entry.is_directory && !entry.name.ends_with('/') {
+                std::borrow::Cow::Owned(format!("{}/", entry.name))
+            } else {
+                std::borrow::Cow::Borrowed(entry.name.as_str())
             }
-        }
-    });
-    if let Some(err) = abort {
-        return Err(err);
-    }
-    iter.map_err(|e| map_error(e, archive))?;
-
+        })
+        .collect::<Vec<_>>();
+    mzip_core::transfer::check_conflicts(
+        archive,
+        existing.iter().map(AsRef::as_ref),
+        files.iter().map(|(_, name)| name.as_str()),
+    )?;
+    let mut writer = write_existing(
+        archive,
+        &mut reader,
+        tmp,
+        &delete_selector(&[]),
+        None,
+        options.password.as_deref(),
+        ctx,
+    )?;
     if options.solid {
-        push_solid(&mut writer, &files, ctx)?;
+        push_solid(&mut writer, files, ctx)?;
     } else {
         for (path, name) in files {
             ctx.check_cancel()?;
-            push_input(&mut writer, &path, &name)?;
+            push_input(&mut writer, path, name)?;
         }
     }
     writer
@@ -980,12 +986,13 @@ fn extract_entry(
             return Control::Continue;
         }
     }
-    let file_name = dest
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp_path = dest.with_file_name(format!("{file_name}.mzip-tmp"));
-    let write = write_entry_file(entry, data, ctx, base, cap_entry, cap_total, &tmp_path);
+    let tmp_path = match temporary_output(&dest) {
+        Ok(path) => path,
+        Err(err) => return Control::Stop(err),
+    };
+    let write = fs::File::create(&tmp_path)
+        .map_err(|e| MzipError::io("创建解压临时文件失败", e))
+        .and_then(|file| write_entry_data(entry, data, ctx, base, cap_entry, cap_total, file));
 
     match write {
         Ok(n) => {
@@ -1000,18 +1007,18 @@ fn extract_entry(
                     *bytes_done += n;
                 }
                 Err(e) => {
-                    let _ = fs::remove_file(&tmp_path);
                     summary.skip(&entry.name, format!("替换目标文件失败：{e}"));
                 }
             }
         }
         Err(err @ MzipError::Cancelled) => return Control::Stop(err),
         Err(err @ MzipError::LimitExceeded { .. }) => {
-            let _ = fs::remove_file(&tmp_path);
             return Control::Stop(err);
         }
         Err(err) => {
-            let _ = fs::remove_file(&tmp_path);
+            if err.is_storage_full() {
+                return Control::Stop(err);
+            }
             // 提供了密码却解码失败（InvalidData）：按错密码中止。7z 加密流
             // 的错误密码不报"密码错"，只会表现为解出乱码后解码器报
             // InvalidData；静默跳过会让错误密码"成功"产出空结果
@@ -1037,17 +1044,15 @@ const DECODE_READ_FAILURE: &str = "读取压缩数据失败";
 
 /// 把一个条目的数据流写入临时文件：块级取消检查 + 实际输出上限（写入前强制）。
 #[allow(clippy::too_many_arguments)]
-fn write_entry_file(
+fn write_entry_data(
     entry: &SzEntry,
     data: &mut dyn Read,
     ctx: &TaskContext,
     base: &Progress,
     cap_entry: Option<u64>,
     cap_total: Option<u64>,
-    tmp_path: &Path,
+    mut file: impl Write,
 ) -> Result<u64, MzipError> {
-    let mut file = fs::File::create(tmp_path)
-        .map_err(|e| MzipError::io(format!("创建临时文件失败：{}", tmp_path.display()), e))?;
     let mut buf = vec![0u8; CHUNK];
     let mut done: u64 = 0;
     loop {
@@ -1083,6 +1088,16 @@ fn write_entry_file(
         file.write_all(&buf[..n])
             .map_err(|e| MzipError::io("写入数据失败", e))?;
         done = next;
+        ctx.emit(&Progress {
+            bytes_done: base.bytes_done.saturating_add(done),
+            ..base.clone()
+        });
+    }
+    if done != entry.size {
+        return Err(MzipError::Io {
+            context: "解压数据长度与条目声明不一致".into(),
+            source: None,
+        });
     }
     file.flush()
         .map_err(|e| MzipError::io("写入数据失败（flush）", e))?;
@@ -1204,5 +1219,68 @@ fn to_core_entry(e: &SzEntry, is_encrypted: bool) -> ArchiveEntry {
         modified,
         crc32: e.has_crc.then_some(u32::try_from(e.crc).unwrap_or(0)),
         is_encrypted,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    #[test]
+    fn output_progress_crosses_four_gib_without_allocating_the_file() {
+        let size = (1_u64 << 32) + 17;
+        let entry = SzEntry {
+            size,
+            ..SzEntry::default()
+        };
+        let base = Progress::new(ProgressPhase::Extracting);
+        let mut data = io::repeat(0).take(size);
+        let count = write_entry_data(
+            &entry,
+            &mut data,
+            &TaskContext::new(),
+            &base,
+            Some(size),
+            Some(size),
+            io::sink(),
+        )
+        .unwrap();
+        assert_eq!(count, size);
+    }
+
+    #[test]
+    fn partial_write_then_disk_full_is_not_reported_as_complete() {
+        struct LimitedDisk(usize);
+        impl Write for LimitedDisk {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(ErrorKind::StorageFull.into());
+                }
+                let n = self.0.min(buf.len());
+                self.0 -= n;
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let entry = SzEntry {
+            size: 512,
+            ..SzEntry::default()
+        };
+        let mut data = io::repeat(0).take(entry.size);
+        let err = write_entry_data(
+            &entry,
+            &mut data,
+            &TaskContext::new(),
+            &Progress::new(ProgressPhase::Extracting),
+            None,
+            None,
+            LimitedDisk(128),
+        )
+        .unwrap_err();
+        assert!(err.is_storage_full());
+        assert!(err.to_string().contains("磁盘空间不足"));
     }
 }

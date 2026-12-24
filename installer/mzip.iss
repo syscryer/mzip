@@ -7,7 +7,7 @@
 ;   powershell -NoProfile -ExecutionPolicy Bypass -File explorer\package.ps1 -Command sign
 
 #define AppName "mzip"
-#define AppVersion "0.1.1"
+#define AppVersion "0.1.2"
 #define AppPublisher "mzip project"
 #define AppExeName "mzip-ui.exe"
 #define CliExeName "mzip.exe"

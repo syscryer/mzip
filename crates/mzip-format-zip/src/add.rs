@@ -131,7 +131,7 @@ fn rewrite_with_added(
             current: Some(infos[index].0.clone()),
         });
         // by_index_raw：不解密也不校验 CRC，加密条目的密文原样搬运。
-        let file = src.by_index_raw(index).map_err(|e| zip_error(archive, e))?;
+        let file = crate::edit::raw_entry(src, index, archive)?;
         bytes_done = bytes_done.saturating_add(infos[index].1);
         writer.raw_copy_file(file).map_err(zip_write_err)?;
     }
@@ -149,16 +149,10 @@ fn rewrite_with_added(
         bytes_total,
     )?;
 
-    // 3) 注释：options 提供新注释，否则保留原归档注释
-    //    （ZIP 注释按 UTF-8 字节往返，长度上限在入口已校验）。
-    let original_comment = String::from_utf8_lossy(src.comment()).into_owned();
-    let comment = options
-        .comment
-        .clone()
-        .filter(|c| !c.is_empty())
-        .unwrap_or(original_comment);
-    if !comment.is_empty() {
-        writer.set_comment(comment).map_err(zip_write_err)?;
+    if let Some(comment) = options.comment.as_ref().filter(|s| !s.is_empty()) {
+        writer.set_comment(comment.clone()).map_err(zip_write_err)?;
+    } else {
+        crate::edit::preserve_comment(src, &mut writer)?;
     }
     writer.finish().map_err(zip_write_err)?;
     Ok(())

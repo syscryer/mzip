@@ -1,6 +1,6 @@
 [package]
 name = "mzip-explorer"
-version = "0.1.1"
+version = "0.1.2"
 description = "mzip Windows 11 资源管理器右键菜单扩展（IExplorerCommand，稀疏包注册）"
 edition.workspace = true
 license.workspace = true

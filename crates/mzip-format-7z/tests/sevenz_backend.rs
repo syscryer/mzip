@@ -1699,3 +1699,222 @@ fn empty_dirs_survive_creation_and_append() {
         }
     }
 }
+
+#[test]
+fn transfer_shared_folder_once_and_preserve_contents() {
+    for moving in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("source.7z");
+        let dest = target.path().join("destination.7z");
+        make_tree(&src);
+        let seed = target.path().join("seed");
+        fs::write(&seed, b"seed").unwrap();
+        let ctx = TaskContext::new();
+        BACKEND
+            .create(&dest, &[seed], &create_opts(), &ctx)
+            .unwrap();
+        let selected = ["d/b.txt".into(), "d/c/c.txt".into(), "d/c".into()];
+        let before = fs::read(&src).unwrap();
+        if moving {
+            BACKEND
+                .move_entries(&src, &dest, &selected, None, None, &ctx)
+                .unwrap();
+            assert_eq!(sevenz_names(&src), ["a.txt"]);
+        } else {
+            BACKEND
+                .copy_entries(&src, &dest, &selected, None, None, &ctx)
+                .unwrap();
+            assert_eq!(fs::read(&src).unwrap(), before);
+        }
+        let mut items = sevenz_names(&dest);
+        items.sort();
+        assert_eq!(items, ["d/b.txt", "d/c/c.txt", "seed"]);
+        let out = tmp.path().join("out");
+        BACKEND
+            .extract(&dest, &out, &default_options(), &ctx)
+            .unwrap();
+        assert_eq!(fs::read(out.join("d/b.txt")).unwrap(), b"B");
+        assert_eq!(fs::read(out.join("d/c/c.txt")).unwrap(), b"C");
+        BACKEND.test(&src, &ctx).unwrap();
+    }
+}
+
+#[test]
+fn transfer_rejects_conflicts_and_incomplete_selection_without_modifying_either_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("source.7z");
+    let dest = tmp.path().join("destination.7z");
+    make_tree(&src);
+    make_tree(&dest);
+    let ctx = TaskContext::new();
+    BACKEND
+        .remove_entries(&dest, &["d".into()], None, &ctx)
+        .unwrap();
+    let before = (fs::read(&src).unwrap(), fs::read(&dest).unwrap());
+    for names in [
+        vec!["d/b.txt".into(), "a.txt".into()],
+        vec!["d/b.txt".into(), "d/missing".into()],
+        vec![],
+        vec![String::new()],
+    ] {
+        assert!(
+            BACKEND
+                .move_entries(&src, &dest, &names, None, None, &ctx)
+                .is_err()
+        );
+        assert_eq!((fs::read(&src).unwrap(), fs::read(&dest).unwrap()), before);
+    }
+}
+
+#[test]
+fn transfer_nested_copy_changes_only_selected_prefix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("source.7z");
+    make_tree(&src);
+    let ctx = TaskContext::new();
+    BACKEND
+        .copy_entries(
+            &src,
+            &src,
+            &["d/b.txt".into()],
+            Some("d/new.txt"),
+            None,
+            &ctx,
+        )
+        .unwrap();
+    let out = tmp.path().join("out");
+    BACKEND
+        .extract(&src, &out, &default_options(), &ctx)
+        .unwrap();
+    assert_eq!(fs::read(out.join("d/new.txt")).unwrap(), b"B");
+    assert_eq!(sevenz_names(&src).len(), 4);
+}
+
+#[test]
+fn encrypted_volume_move_preserves_both_sets_and_rejects_bad_password() {
+    let tmp = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let (root, _, bytes) = volume_fixture(tmp.path(), "keep", 8193);
+    let seed = other.path().join("seed");
+    fs::write(&seed, pseudo_random(4097)).unwrap();
+    let ctx = TaskContext::new();
+    let mut options = create_opts();
+    options.password = Some("test-only".into());
+    options.encrypt_names = true;
+    options.volume = Some(2048);
+    let src = tmp.path().join("from.7z.001");
+    let dest = other.path().join("to.7z.001");
+    BACKEND
+        .create(&src.with_extension(""), &[root], &options, &ctx)
+        .unwrap();
+    BACKEND
+        .create(&dest.with_extension(""), &[seed], &options, &ctx)
+        .unwrap();
+    let snapshot = || {
+        probe_volumes(&src)
+            .into_iter()
+            .chain(probe_volumes(&dest))
+            .map(|p| fs::read(p).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot();
+    let selection = ["src/子目录".into()];
+    assert!(
+        BACKEND
+            .move_entries(&src, &dest, &selection, None, Some("wrong"), &ctx)
+            .is_err()
+    );
+    assert_eq!(before, snapshot());
+    let password = options.password.as_deref();
+    BACKEND
+        .move_entries(&src, &dest, &selection, None, password, &ctx)
+        .unwrap();
+    assert_eq!(probe_volumes(&src).len(), 1);
+    assert!(probe_volumes(&dest).len() > 2);
+    for archive in [&src, &dest] {
+        assert!(BACKEND.list(archive).is_err());
+        BACKEND.test_with_password(archive, password, &ctx).unwrap();
+    }
+    let out = tmp.path().join("out");
+    let extract = ExtractOptions {
+        password: options.password,
+        ..default_options()
+    };
+    BACKEND.extract(&dest, &out, &extract, &ctx).unwrap();
+    assert_eq!(fs::read(out.join("src/子目录/数据.bin")).unwrap(), bytes);
+    assert_eq!(fs::read(out.join("seed")).unwrap(), pseudo_random(4097));
+}
+
+#[test]
+fn cancelled_transfer_preserves_archives_and_preexisting_temporary_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("a.7z");
+    let dest = tmp.path().join("b.7z");
+    let reserved = tmp.path().join(".a.7z.mzip-tmp");
+    fs::write(&reserved, b"keep").unwrap();
+    make_tree(&src);
+    make_tree(&dest);
+    let before = (fs::read(&src).unwrap(), fs::read(&dest).unwrap());
+    let token = CancelToken::new();
+    let cancel = token.clone();
+    let ctx = TaskContext::with(
+        Arc::new(move |_| {
+            cancel.cancel();
+        }),
+        token,
+    );
+    let result = BACKEND.move_entries(&src, &dest, &["a.txt".into()], Some("new.txt"), None, &ctx);
+    assert!(matches!(result, Err(MzipError::Cancelled)));
+    assert_eq!((fs::read(&src).unwrap(), fs::read(&dest).unwrap()), before);
+    assert_eq!(fs::read(reserved).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn transfer_password_does_not_encrypt_other_plain_files() {
+    for encrypted_source in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = TaskContext::new();
+        let src = tmp.path().join("src.7z");
+        let dest = tmp.path().join("dest.7z");
+        let mut protected = create_opts();
+        protected.password = Some("test-only".into());
+        let plain = create_opts();
+        let seed = tmp.path().join("seed");
+        let item = tmp.path().join("item");
+        let keep = tmp.path().join("keep");
+        for file in [&seed, &item, &keep] {
+            fs::write(file, b"test").unwrap();
+        }
+        let (source_options, target_options) = if encrypted_source {
+            (&protected, &plain)
+        } else {
+            (&plain, &protected)
+        };
+        BACKEND
+            .create(&src, &[item, keep], source_options, &ctx)
+            .unwrap();
+        BACKEND
+            .create(&dest, &[seed], target_options, &ctx)
+            .unwrap();
+        let password = protected.password.as_deref();
+        BACKEND
+            .move_entries(&src, &dest, &["item".into()], None, password, &ctx)
+            .unwrap();
+        let flags = |path: &Path| {
+            BACKEND
+                .list(path)
+                .unwrap()
+                .into_iter()
+                .map(|entry| (entry.name, entry.is_encrypted))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        assert_eq!(flags(&src)["keep"], encrypted_source);
+        assert_eq!(flags(&dest)["seed"], !encrypted_source);
+        assert!(flags(&dest)["item"]);
+        for path in [&src, &dest] {
+            BACKEND.test_with_password(path, password, &ctx).unwrap();
+        }
+    }
+}

@@ -17,7 +17,7 @@
 //! - 追加条目（`add_entries`）：整包重写（全部保留条目解压重压 + 新条目
 //!   按创建语义写入，固实 / AES 沿用 `CreateOptions`）；加密包用
 //!   `options.password` 打开，缺密码报 `PasswordRequired`；分卷包按原
-//!   分卷大小重新切分；同名新条目直接追加（解压时后者覆盖前者）；
+//!   分卷大小重新切分；同名新条目在写入前报告冲突并保留原包；
 //! - 完整性测试会实际解码并校验每个条目；
 //! - 加密归档：创建侧 `CreateOptions::password` 以 AES-256 加密
 //!   （可与固实、分卷组合），解压侧 `ExtractOptions::password` 提供密码

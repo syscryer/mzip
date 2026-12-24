@@ -1,4 +1,4 @@
-//! 文件关联由 Win32 RegisteredApplications 注册，稀疏包只负责菜单。
+//! 文件关联由 Win32 `RegisteredApplications` 注册，稀疏包只负责菜单。
 /// 打开系统「默认应用」设置页（带 mzip 直达参数时直达本应用页）。
 ///
 /// # Errors

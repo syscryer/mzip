@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::io::BufReader;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use mzip_core::error::MzipError;
 use mzip_core::options::ExtractOptions;
@@ -13,7 +13,7 @@ use mzip_core::progress::{Progress, ProgressPhase, TaskContext};
 
 use crate::backend::scan_entries;
 use crate::create::{sync_and_replace, zip_write_err};
-use crate::util::{cleanup_temp, create_temp_file, open_archive_file, zip_error};
+use crate::util::{open_archive_file, zip_error};
 
 type ZipReader = zip::ZipArchive<BufReader<File>>;
 
@@ -23,6 +23,16 @@ pub(crate) fn remove_entries(
     _password: Option<&str>,
     ctx: &TaskContext,
 ) -> Result<(), MzipError> {
+    let tmp = prepare_remove(archive, names, ctx)?;
+    sync_and_replace(&tmp, archive)
+}
+
+pub(crate) fn prepare_remove(
+    archive: &Path,
+    names: &[String],
+    ctx: &TaskContext,
+) -> Result<tempfile::TempPath, MzipError> {
+    ctx.check_cancel()?;
     // 判定口径与解压条目选择一致：目录选择器（带/不带尾部 `/`）删除整棵
     // 子树，空字符串选择器删除整包，未命中静默忽略（幂等）。
     let selector = ExtractOptions {
@@ -39,21 +49,10 @@ pub(crate) fn remove_entries(
         .collect();
 
     ctx.emit(&Progress::new(ProgressPhase::Preparing));
-    let parent = archive
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map_or_else(|| PathBuf::from("."), ToOwned::to_owned);
-    let (tmp_file, tmp_path) = create_temp_file(&parent, ".zip")?;
-    let rewrite = rewrite_entries(&mut src, &infos, &kept, tmp_file, archive, ctx);
-    // 先释放原包文件句柄再替换，避免 Windows 上删除被占用的目标失败。
-    drop(src);
-    match rewrite.and_then(|()| sync_and_replace(&tmp_path, archive)) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            cleanup_temp(&tmp_path);
-            Err(e)
-        }
-    }
+    let tmp = mzip_core::storage::temporary_output(archive)?;
+    rewrite_entries(&mut src, &infos, &kept, File::create(&tmp)?, archive, ctx)?;
+    ctx.check_cancel()?;
+    Ok(tmp)
 }
 
 /// 把保留条目按原始压缩数据复制到 `out`。
@@ -71,6 +70,7 @@ fn rewrite_entries(
     let entries_total = u64::try_from(kept.len()).unwrap_or(u64::MAX);
     let bytes_total: u64 = kept.iter().map(|&i| infos[i].1).sum();
     let mut writer = zip::ZipWriter::new(out);
+    crate::edit::preserve_comment(src, &mut writer)?;
     let mut bytes_done: u64 = 0;
 
     for (done, &i) in kept.iter().enumerate() {
@@ -86,7 +86,7 @@ fn rewrite_entries(
         });
 
         // by_index_raw：不解密也不校验 CRC，加密条目的密文原样搬运。
-        let file = src.by_index_raw(i).map_err(|e| zip_error(archive, e))?;
+        let file = crate::edit::raw_entry(src, i, archive)?;
         bytes_done = bytes_done.saturating_add(infos[i].1);
         writer.raw_copy_file(file).map_err(zip_write_err)?;
     }

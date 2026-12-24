@@ -1,6 +1,6 @@
 [package]
 name = "mzip-ui"
-version = "0.1.1"
+version = "0.1.2"
 description = "mzip 的 GPUI 桌面界面"
 default-run = "mzip-ui"
 edition.workspace = true
