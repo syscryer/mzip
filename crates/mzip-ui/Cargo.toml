@@ -30,7 +30,8 @@ raw-window-handle = "0.6"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["x11", "wayland"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["runtime_shaders"] }
+# 缺少 font-kit 时 GPUI 会使用 NoopTextSystem，窗口只显示图标和控件。
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "runtime_shaders"] }
 
 [lints]
 workspace = true
