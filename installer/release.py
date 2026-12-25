@@ -60,11 +60,14 @@ def smoke(cli, work, v):
         raise SystemExit("Unexpected CLI version")
     sample = work / "sample.txt"
     sample.write_bytes(b"mzip release smoke test\n")
-    run(cli, "compress", "-f", "zip", "-o", "sample.zip", sample.name, cwd=work)
-    run(cli, "test", "sample.zip", cwd=work)
-    run(cli, "extract", "-d", "unpacked", "sample.zip", cwd=work)
-    if (work / "unpacked" / sample.name).read_bytes() != sample.read_bytes():
-        raise SystemExit("ZIP round-trip failed")
+    for ext in ("zip", "zst", "lz4", "tar.zst", "tar.lz4"):
+        archive = f"{sample.name}.{ext}"
+        dest = f"unpacked-{ext}"
+        run(cli, "compress", "-o", archive, sample.name, cwd=work)
+        run(cli, "test", archive, cwd=work)
+        run(cli, "extract", "-d", dest, archive, cwd=work)
+        if (work / dest / sample.name).read_bytes() != sample.read_bytes():
+            raise SystemExit(f"{ext} round-trip failed")
 
 
 def inventory(root):

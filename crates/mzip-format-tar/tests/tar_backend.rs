@@ -1,6 +1,6 @@
 //! mzip-format-tar 集成测试：
-//! TAR 与组合流（tar.gz/tgz/tar.bz2/tbz2/tar.xz/txz）往返（中文/空目录/
-//! 嵌套/mtime）、GZ/BZ2/XZ 单流往返与手工构造 gzip 兼容性、条目选择、
+//! TAR 与组合流（tar.gz/tgz/tar.bz2/tbz2/tar.xz/txz/tar.zst/tar.zstd/tzst/tar.lz4）往返（中文/空目录/
+//! 嵌套/mtime）、GZ/BZ2/XZ/Zstandard/LZ4 单流往返与手工构造 gzip 兼容性、条目选择、
 //! 覆盖策略、取消、路径穿越拦截、密码拒绝、损坏检测与输出上限。
 
 use std::fs;
@@ -13,7 +13,7 @@ use mzip_core::options::{
     CompressionLevel, CreateOptions, ExtractOptions, OverwritePolicy, SafetyLimits,
 };
 use mzip_core::progress::{CancelToken, TaskContext};
-use mzip_format_tar::{Bz2Backend, GzBackend, TarBackend, XzBackend};
+use mzip_format_tar::{Bz2Backend, GzBackend, Lz4Backend, TarBackend, XzBackend, ZstdBackend};
 
 fn create_opts(policy: OverwritePolicy, level: CompressionLevel) -> CreateOptions {
     CreateOptions {
@@ -213,6 +213,10 @@ fn tar_combo_streams_roundtrip_all_extensions() {
         "包.tbz2",
         "包.tar.xz",
         "包.txz",
+        "包.tar.zst",
+        "包.tar.zstd",
+        "包.tzst",
+        "包.tar.lz4",
     ] {
         let archive = dir.path().join(name);
         TarBackend
@@ -687,7 +691,7 @@ fn gz_accepts_hand_crafted_stream_from_flate2() {
 }
 
 #[test]
-fn bz2_and_xz_single_stream_roundtrip() {
+fn compressed_single_stream_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("说明.md");
     write_file(
@@ -698,6 +702,9 @@ fn bz2_and_xz_single_stream_roundtrip() {
     for (backend, archive_name) in [
         (&Bz2Backend as &dyn ArchiveBackend, "说明.md.bz2"),
         (&XzBackend as &dyn ArchiveBackend, "说明.md.xz"),
+        (&ZstdBackend, "说明.md.zst"),
+        (&ZstdBackend, "说明.md.zstd"),
+        (&Lz4Backend, "说明.md.lz4"),
     ] {
         let archive = dir.path().join(archive_name);
         backend
@@ -713,11 +720,7 @@ fn bz2_and_xz_single_stream_roundtrip() {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "说明.md");
 
-        let out = dir.path().join(if archive_name.ends_with("bz2") {
-            "out1"
-        } else {
-            "out2"
-        });
+        let out = dir.path().join(format!("{archive_name}-out"));
         let summary = backend
             .extract(
                 &archive,
@@ -737,7 +740,13 @@ fn bz2_and_xz_single_stream_roundtrip() {
 fn single_stream_rejects_dir_multi_input_and_password() {
     let dir = tempfile::tempdir().unwrap();
     let root = make_sample_dir(dir.path());
-    for backend in [&GzBackend as &dyn ArchiveBackend, &Bz2Backend, &XzBackend] {
+    for backend in [
+        &GzBackend as &dyn ArchiveBackend,
+        &Bz2Backend,
+        &XzBackend,
+        &ZstdBackend,
+        &Lz4Backend,
+    ] {
         let ext = match backend.format() {
             mzip_core::ArchiveFormat::Gz => "gz",
             mzip_core::ArchiveFormat::Bz2 => "bz2",
@@ -795,6 +804,8 @@ fn single_stream_wrong_magic_is_invalid_archive() {
         ("a.gz", &GzBackend as &dyn ArchiveBackend),
         ("a.bz2", &Bz2Backend as &dyn ArchiveBackend),
         ("a.xz", &XzBackend as &dyn ArchiveBackend),
+        ("a.zst", &ZstdBackend),
+        ("a.lz4", &Lz4Backend),
     ] {
         let p = dir.path().join(name);
         fs::write(&p, b"not a compressed stream at all").unwrap();
@@ -898,6 +909,8 @@ fn single_stream_cancel_and_caps() {
         ("a.gz", &GzBackend as &dyn ArchiveBackend),
         ("a.bz2", &Bz2Backend as &dyn ArchiveBackend),
         ("a.xz", &XzBackend as &dyn ArchiveBackend),
+        ("a.zst", &ZstdBackend),
+        ("a.lz4", &Lz4Backend),
     ] {
         let err = backend
             .create(
@@ -947,40 +960,96 @@ fn single_stream_cancel_and_caps() {
 }
 
 #[test]
-fn xz_footer_and_limits_are_checked_before_replacing_files() {
-    let tmp = tempfile::tempdir().unwrap();
-    let source = tmp.path().join("data");
-    fs::write(&source, b"after").unwrap();
-    let archive = tmp.path().join("test.tar.xz");
-    let ctx = TaskContext::new();
-    TarBackend
-        .create(
-            &archive,
-            std::slice::from_ref(&source),
-            &CreateOptions::default(),
-            &ctx,
-        )
-        .unwrap();
-    fs::write(&source, b"before").unwrap();
-    let mut options = extract_opts(OverwritePolicy::Overwrite);
-    options.limits.max_total_output = Some(1024);
-    assert!(matches!(
-        TarBackend.extract(&archive, tmp.path(), &options, &ctx),
-        Err(MzipError::LimitExceeded { .. })
-    ));
-    options.limits.max_total_output = None;
-    let mut data = fs::read(&archive).unwrap();
-    *data.last_mut().unwrap() ^= 1;
-    fs::write(&archive, data).unwrap();
-    assert!(TarBackend.list(&archive).is_err());
-    assert!(TarBackend.test(&archive, &ctx).is_err());
-    assert!(
+fn compressed_tar_footer_and_limits_are_checked_before_replacing_files() {
+    for suffix in ["xz", "zst", "lz4"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("data");
+        fs::write(&source, b"after").unwrap();
+        let archive = tmp.path().join(format!("test.tar.{suffix}"));
+        let ctx = TaskContext::new();
         TarBackend
-            .extract(&archive, tmp.path(), &options, &ctx)
-            .is_err()
-    );
-    assert_eq!(fs::read(&source).unwrap(), b"before");
-    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+            .create(
+                &archive,
+                std::slice::from_ref(&source),
+                &CreateOptions::default(),
+                &ctx,
+            )
+            .unwrap();
+        fs::write(&source, b"before").unwrap();
+        let mut options = extract_opts(OverwritePolicy::Overwrite);
+        options.limits.max_total_output = Some(1024);
+        assert!(matches!(
+            TarBackend.extract(&archive, tmp.path(), &options, &ctx),
+            Err(MzipError::LimitExceeded { .. })
+        ));
+        options.limits.max_total_output = None;
+        let mut data = fs::read(&archive).unwrap();
+        *data.last_mut().unwrap() ^= 1;
+        fs::write(&archive, data).unwrap();
+        assert!(TarBackend.list(&archive).is_err());
+        assert!(TarBackend.test(&archive, &ctx).is_err());
+        assert!(
+            TarBackend
+                .extract(&archive, tmp.path(), &options, &ctx)
+                .is_err()
+        );
+        assert_eq!(fs::read(&source).unwrap(), b"before");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn concatenated_frames_and_corrupt_streams() {
+    for (ext, backend) in [
+        ("zst", &ZstdBackend as &dyn ArchiveBackend),
+        ("lz4", &Lz4Backend),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(format!("data.{ext}"));
+        let file = tmp.path().join("data");
+        let ctx = TaskContext::new();
+        let mut bytes = Vec::new();
+        let mut expected = Vec::new();
+        for part in [vec![42u8; 700_000], Vec::new(), vec![7u8; 70_000]] {
+            fs::write(&file, &part).unwrap();
+            backend
+                .create(
+                    &path,
+                    std::slice::from_ref(&file),
+                    &create_opts(OverwritePolicy::Overwrite, CompressionLevel::Fast),
+                    &ctx,
+                )
+                .unwrap();
+            bytes.extend(fs::read(&path).unwrap());
+            expected.extend(part);
+        }
+        fs::write(&path, &bytes).unwrap();
+        backend.test(&path, &ctx).unwrap();
+        let mut options = extract_opts(OverwritePolicy::Overwrite);
+        backend.extract(&path, tmp.path(), &options, &ctx).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), expected);
+        fs::write(&file, b"before").unwrap();
+        options.limits.max_total_output = Some(710_000);
+        assert!(matches!(
+            backend.extract(&path, tmp.path(), &options, &ctx),
+            Err(MzipError::LimitExceeded { .. })
+        ));
+        options.limits.max_total_output = None;
+        for missing in [1, 4, 6, 8] {
+            fs::write(&path, &bytes[..bytes.len() - missing]).unwrap();
+            assert!(
+                backend.test(&path, &ctx).is_err(),
+                "{ext} missing {missing}"
+            );
+            assert!(backend.extract(&path, tmp.path(), &options, &ctx).is_err());
+        }
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        assert!(backend.test(&path, &ctx).is_err());
+        assert!(backend.extract(&path, tmp.path(), &options, &ctx).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"before");
+        assert!(!has_tmp_leftover(tmp.path()));
+    }
 }
 
 #[test]

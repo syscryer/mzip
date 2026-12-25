@@ -1,4 +1,4 @@
-//! 压缩流编解码：按扩展名选择 GZ/BZ2/XZ 解码器与编码器，包住 [`tar`] 的读写。
+//! TAR 与单文件共用的压缩流编解码器。
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -10,9 +10,9 @@ use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use mzip_core::MzipError;
 use mzip_core::options::CompressionLevel;
-use mzip_core::progress::{Progress, TaskContext};
+use mzip_core::progress::TaskContext;
 
-use crate::util::CancelReader;
+use lz4_flex::frame::{BlockSize, FrameEncoder, FrameInfo};
 
 /// TAR 组合流的压缩编码（`.tar` 本身为 `None`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,14 @@ pub(crate) enum Codec {
     Bz2,
     /// xz（.tar.xz / .txz）。
     Xz,
+    Zstd,
+    Lz4,
+}
+
+impl Codec {
+    pub(crate) fn verify_before_publish(self) -> bool {
+        matches!(self, Self::Xz | Self::Zstd | Self::Lz4)
+    }
 }
 
 /// 解析 TAR 路径（含组合流双扩展名）的压缩流类型。
@@ -41,8 +49,10 @@ pub(crate) fn tar_codec(path: &Path) -> Result<Codec, MzipError> {
         "gz" | "tgz" => Ok(Codec::Gz),
         "bz2" | "tbz" | "tbz2" => Ok(Codec::Bz2),
         "xz" | "txz" => Ok(Codec::Xz),
+        "zst" | "zstd" | "tzst" => Ok(Codec::Zstd),
+        "lz4" => Ok(Codec::Lz4),
         other => Err(MzipError::UnsupportedFormat(format!(
-            ".{other} 不是 TAR 支持的扩展名（tar/tgz/tbz/tbz2/txz/tar.gz/tar.bz2/tar.xz）"
+            ".{other} 不是 TAR 支持的扩展名（tar/tgz/tbz/tbz2/txz/tzst/tar.gz/tar.bz2/tar.xz/tar.zst/tar.zstd/tar.lz4）"
         ))),
     }
 }
@@ -66,14 +76,31 @@ impl Read for Decoded<'_> {
         if let Some(left) = &mut self.remaining {
             if *left < n as u64 {
                 self.abort = Some(MzipError::LimitExceeded {
-                    message: "XZ 展开大小超过上限".into(),
+                    message: "压缩流展开大小超过上限".into(),
                 });
-                return Err(std::io::Error::other("XZ 展开大小超过上限"));
+                return Err(std::io::Error::other("压缩流展开大小超过上限"));
             }
             *left -= n as u64;
         }
         Ok(n)
     }
+}
+
+pub(crate) fn decoder(file: File, codec: Codec) -> std::io::Result<Box<dyn Read>> {
+    let file = BufReader::new(file);
+    Ok(match codec {
+        Codec::None => Box::new(file),
+        Codec::Gz => Box::new(MultiGzDecoder::new(file)),
+        Codec::Bz2 => Box::new(MultiBzDecoder::new(file)),
+        Codec::Xz => Box::new(lzma_rust2::XzReader::new_mem_limit(file, true, 256 * 1024)),
+        Codec::Zstd => {
+            let mut decoder = zstd::stream::read::Decoder::with_buffer(file)?;
+            // 不允许帧头请求超过 128 MiB 的滑动窗口。
+            decoder.window_log_max(27)?;
+            Box::new(decoder)
+        }
+        Codec::Lz4 => Box::new(crate::lz4::Decoder::new(file)),
+    })
 }
 
 pub(crate) fn with_decoded<T>(
@@ -82,19 +109,13 @@ pub(crate) fn with_decoded<T>(
     ctx: Option<&TaskContext>,
     cap: Option<u64>,
     process: impl FnOnce(&mut dyn Read) -> Result<T, MzipError>,
-    invalid: impl FnOnce(std::io::Error) -> MzipError,
+    invalid: impl Fn(std::io::Error) -> MzipError,
 ) -> Result<T, MzipError> {
-    let file = BufReader::new(file);
-    let inner: Box<dyn Read> = match codec {
-        Codec::None => Box::new(file),
-        Codec::Gz => Box::new(MultiGzDecoder::new(file)),
-        Codec::Bz2 => Box::new(MultiBzDecoder::new(file)),
-        Codec::Xz => Box::new(lzma_rust2::XzReader::new_mem_limit(file, true, 256 * 1024)),
-    };
+    let inner = decoder(file, codec).map_err(&invalid)?;
     let mut reader = Decoded {
         inner,
         ctx,
-        remaining: cap.filter(|_| codec == Codec::Xz),
+        remaining: cap.filter(|_| codec.verify_before_publish()),
         abort: None,
     };
     let result = process(&mut reader).and_then(|value| {
@@ -114,6 +135,8 @@ pub(crate) enum TarSink {
     Gz(GzEncoder<BufWriter<File>>),
     /// bzip2 流式编码器。
     Bz2(BzEncoder<BufWriter<File>>),
+    Zstd(zstd::stream::write::Encoder<'static, BufWriter<File>>),
+    Lz4(Box<FrameEncoder<BufWriter<File>>>),
     Xz(Box<lzma_rust2::XzWriter<BufWriter<File>>>),
 }
 
@@ -124,6 +147,8 @@ impl Write for TarSink {
             TarSink::Gz(e) => e.write(buf),
             TarSink::Bz2(e) => e.write(buf),
             TarSink::Xz(e) => e.write(buf),
+            TarSink::Zstd(e) => e.write(buf),
+            TarSink::Lz4(e) => e.write(buf),
         }
     }
 
@@ -133,6 +158,8 @@ impl Write for TarSink {
             TarSink::Gz(e) => e.flush(),
             TarSink::Bz2(e) => e.flush(),
             TarSink::Xz(e) => e.flush(),
+            TarSink::Zstd(e) => e.flush(),
+            TarSink::Lz4(e) => e.flush(),
         }
     }
 }
@@ -153,6 +180,29 @@ pub(crate) fn tar_sink(
             BufWriter::new(file),
             bz2_level(level),
         ))),
+        Codec::Zstd => {
+            let strength = match level {
+                CompressionLevel::Store => -5,
+                CompressionLevel::Fast => 1,
+                CompressionLevel::Normal => 3,
+                CompressionLevel::Maximum => 15,
+            };
+            let mut encoder = zstd::stream::write::Encoder::new(BufWriter::new(file), strength)?;
+            encoder.include_checksum(true)?;
+            Ok(TarSink::Zstd(encoder))
+        }
+        Codec::Lz4 => {
+            let size = match level {
+                CompressionLevel::Store | CompressionLevel::Fast => BlockSize::Max64KB,
+                CompressionLevel::Normal => BlockSize::Max256KB,
+                CompressionLevel::Maximum => BlockSize::Max4MB,
+            };
+            let info = FrameInfo::new().block_size(size).content_checksum(true);
+            Ok(TarSink::Lz4(Box::new(FrameEncoder::with_frame_info(
+                info,
+                BufWriter::new(file),
+            ))))
+        }
         Codec::Xz => {
             let preset = match level {
                 CompressionLevel::Store => 0,
@@ -175,8 +225,10 @@ pub(crate) fn finish_sink(sink: TarSink) -> Result<(), MzipError> {
         TarSink::Gz(e) => e.finish()?,
         TarSink::Bz2(e) => e.finish()?,
         TarSink::Xz(e) => e.finish()?,
+        TarSink::Zstd(e) => e.finish()?,
+        TarSink::Lz4(e) => e.finish().map_err(std::io::Error::other)?,
     };
-    sync_buf_writer(file, "刷新 TAR 临时文件失败")
+    sync_buf_writer(file, "刷新临时文件失败")
 }
 
 fn sync_buf_writer(w: BufWriter<File>, context: &str) -> Result<(), MzipError> {
@@ -198,37 +250,10 @@ pub(crate) fn gz_level(level: CompressionLevel) -> flate2::Compression {
 }
 
 /// 压缩等级 → bzip2 块大小（1-9；bzip2 无“仅存储”档，Store 按最低档处理）。
-pub(crate) fn bz2_level(level: CompressionLevel) -> bzip2::Compression {
+fn bz2_level(level: CompressionLevel) -> bzip2::Compression {
     match level {
         CompressionLevel::Store | CompressionLevel::Fast => bzip2::Compression::new(1),
         CompressionLevel::Normal => bzip2::Compression::new(6),
         CompressionLevel::Maximum => bzip2::Compression::new(9),
     }
-}
-
-/// xz 二次压缩：明文数据（已回卷到开头的文件）→ 输出临时文件，带取消与进度。
-///
-/// [`lzma_rs::xz_compress`] 一次性消费输入且只认 `BufRead`；取消通过
-/// [`crate::util::CancelReader`] 提前以 EOF 截断，完成后检查取消状态。
-/// 返回读取（压缩）的明文字节数。
-///
-/// # Errors
-/// 压缩 IO 失败或任务取消（取消时输出是半成品，调用方负责清理临时文件）。
-pub(crate) fn xz_compress_file(
-    plain: File,
-    output: &Path,
-    ctx: &TaskContext,
-    base: &Progress,
-) -> Result<u64, MzipError> {
-    let mut out = File::create(output).map_err(|e| MzipError::io("创建 xz 临时文件失败", e))?;
-    let mut reader = CancelReader::new(BufReader::new(plain), ctx.clone(), base.clone());
-    lzma_rs::xz_compress(&mut reader, &mut out).map_err(|e| MzipError::io("xz 压缩失败", e))?;
-    let done = reader.bytes_done();
-    let cancelled = reader.was_cancelled();
-    if cancelled || ctx.check_cancel().is_err() {
-        return Err(MzipError::Cancelled);
-    }
-    out.sync_all()
-        .map_err(|e| MzipError::io("刷新 xz 输出失败", e))?;
-    Ok(done)
 }

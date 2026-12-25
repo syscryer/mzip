@@ -514,8 +514,8 @@ mod tests {
         assert_eq!(
             options.archive_extensions,
             [
-                "zip", "7z", "tar", "gz", "bz2", "xz", "tgz", "tbz", "tbz2", "txz", "iso", "udf",
-                "rar",
+                "zip", "7z", "tar", "gz", "bz2", "xz", "zst", "zstd", "lz4", "tgz", "tbz", "tbz2",
+                "txz", "tzst", "iso", "udf", "rar",
             ]
             .map(str::to_owned)
         );
@@ -778,7 +778,7 @@ mod tests {
         assert!(installer.contains(r#"#define AppExeName "mzip-ui.exe""#));
         assert!(installer.contains(r#"#define CliExeName "mzip.exe""#));
         assert!(installer.contains(
-            r#"#define ArchiveExtensions "zip 7z tar gz bz2 xz tgz tbz tbz2 txz iso udf rar""#
+            r#"#define ArchiveExtensions "zip 7z tar gz bz2 xz zst zstd lz4 tgz tbz tbz2 txz tzst iso udf rar""#
         ));
         assert!(installer.contains(r#"Filename: "{app}\{#AppExeName}""#));
         assert!(

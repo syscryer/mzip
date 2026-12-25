@@ -1,7 +1,7 @@
 # installer/ — mzip 安装与系统集成
 
 当前状态：已提供 Inno Setup 安装脚本 `mzip.iss`，默认按当前用户安装，
-为 zip/7z/tar/gz/bz2/xz/tgz/tbz/tbz2/txz/iso/udf/rar 共 13 种扩展注册右键动作与
+为 zip/7z/tar/gz/bz2/xz/zst/zstd/lz4/tgz/tbz/tbz2/txz/tzst/iso/udf/rar 共 17 种扩展注册右键动作与
 打开方式。新增的 ISO、UDF、RAR 只支持读取，安装包构建需 Rust 1.96 或更高版本。
 历史 HKCU 写入与注销验收覆盖原有扩展名。新增扩展名已验证注册计划，
 仍待安装、升级和卸载实测。正式发布前还需配置受信任的发行证书并完成 HKLM 实机验证。
@@ -105,7 +105,7 @@ Windows 11 级联菜单可以同时传入多个归档路径。选择“解压到
 - 文件关联由桌面程序通过 `OpenWithProgids` 和 `RegisteredApplications` 注册。
   对应的 `Capabilities` 和 ProgID 共用 mzip 名称及图标。Windows 11 右键菜单稀疏包不再声明文件关联。
   安装器清理该安装路径下旧版程序的显示名缓存。若系统仍记住旧包，请在「默认应用」重新选择 mzip。
-- 扩展名集合：`zip 7z tar gz bz2 xz tgz tbz tbz2 txz iso udf rar`，与
+- 扩展名集合：`zip 7z tar gz bz2 xz zst zstd lz4 tgz tbz tbz2 txz tzst iso udf rar`，与
   `default_archive_extensions()` 及 `ArchiveFormat::detect` 保持一致。
 
 ## 卸载与升级

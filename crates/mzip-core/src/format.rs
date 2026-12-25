@@ -18,6 +18,10 @@ pub enum ArchiveFormat {
     Bz2,
     /// XZ。
     Xz,
+    /// Zstandard。
+    Zstd,
+    /// LZ4 帧。
+    Lz4,
     /// 光盘镜像（ISO 9660 / UDF）。
     Iso,
     /// RAR 归档。
@@ -26,13 +30,15 @@ pub enum ArchiveFormat {
 
 impl ArchiveFormat {
     /// 全部已知格式，供扩展名反查。
-    const ALL: [ArchiveFormat; 8] = [
+    const ALL: [ArchiveFormat; 10] = [
         ArchiveFormat::Zip,
         ArchiveFormat::SevenZ,
         ArchiveFormat::Tar,
         ArchiveFormat::Gz,
         ArchiveFormat::Bz2,
         ArchiveFormat::Xz,
+        ArchiveFormat::Zstd,
+        ArchiveFormat::Lz4,
         ArchiveFormat::Iso,
         ArchiveFormat::Rar,
     ];
@@ -47,6 +53,8 @@ impl ArchiveFormat {
             ArchiveFormat::Gz => "GZ",
             ArchiveFormat::Bz2 => "BZ2",
             ArchiveFormat::Xz => "XZ",
+            ArchiveFormat::Zstd => "Zstandard",
+            ArchiveFormat::Lz4 => "LZ4",
             ArchiveFormat::Iso => "ISO",
             ArchiveFormat::Rar => "RAR",
         }
@@ -59,10 +67,12 @@ impl ArchiveFormat {
         match self {
             ArchiveFormat::Zip => &["zip"],
             ArchiveFormat::SevenZ => &["7z"],
-            ArchiveFormat::Tar => &["tar", "tgz", "tbz", "tbz2", "txz"],
+            ArchiveFormat::Tar => &["tar", "tgz", "tbz", "tbz2", "txz", "tzst"],
             ArchiveFormat::Gz => &["gz"],
             ArchiveFormat::Bz2 => &["bz2"],
             ArchiveFormat::Xz => &["xz"],
+            ArchiveFormat::Zstd => &["zst", "zstd"],
+            ArchiveFormat::Lz4 => &["lz4"],
             ArchiveFormat::Iso => &["iso", "udf"],
             ArchiveFormat::Rar => &["rar"],
         }
@@ -79,8 +89,8 @@ impl ArchiveFormat {
 
     /// 按文件名识别格式，含组合扩展名与分卷首卷：
     ///
-    /// - `.tar.gz/.tgz/.tar.bz2/.tbz(.2)/.tar.xz/.txz` → TAR；
-    /// - 单流 `.gz/.bz2/.xz` → GZ/BZ2/XZ；
+    /// - `.tar.gz/.tgz/.tar.bz2/.tbz(.2)/.tar.xz/.txz/.tar.zst/.tar.zstd/.tzst/.tar.lz4` → TAR；
+    /// - 单流 `.gz/.bz2/.xz/.zst/.zstd/.lz4` → 对应的压缩流；
     /// - `.7z.001/.zip.001`（分卷首卷）→ 7z/ZIP。
     #[must_use]
     pub fn detect(path: &Path) -> Option<ArchiveFormat> {
@@ -91,7 +101,7 @@ impl ArchiveFormat {
                 .map(str::to_ascii_lowercase)
         };
         match ext.as_str() {
-            "gz" | "bz2" | "xz" => {
+            "gz" | "bz2" | "xz" | "zst" | "zstd" | "lz4" => {
                 // a.tar.gz 的 file_stem 是 "a.tar" → 组合流按 TAR 处理
                 let stem = stem_of()?;
                 if stem.rsplit_once('.').is_some_and(|(_, last)| last == "tar") {
@@ -128,14 +138,17 @@ impl ArchiveFormat {
                 supports_password: true,
                 supports_volumes: true,
             },
-            ArchiveFormat::Tar | ArchiveFormat::Gz | ArchiveFormat::Bz2 | ArchiveFormat::Xz => {
-                FormatCapabilities {
-                    can_create: true,
-                    can_extract: true,
-                    supports_password: false,
-                    supports_volumes: false,
-                }
-            }
+            ArchiveFormat::Tar
+            | ArchiveFormat::Gz
+            | ArchiveFormat::Bz2
+            | ArchiveFormat::Xz
+            | ArchiveFormat::Zstd
+            | ArchiveFormat::Lz4 => FormatCapabilities {
+                can_create: true,
+                can_extract: true,
+                supports_password: false,
+                supports_volumes: false,
+            },
         }
     }
 }
@@ -201,6 +214,10 @@ mod tests {
             "d.tbz2",
             "e.tar.xz",
             "f.txz",
+            "a.TAR.ZST",
+            "a.tar.zstd",
+            "a.tzst",
+            "a.tar.lz4",
         ] {
             assert_eq!(
                 ArchiveFormat::detect(Path::new(name)),
@@ -209,6 +226,13 @@ mod tests {
             );
         }
         // 单流
+        for (name, format) in [
+            ("a.ZST", ArchiveFormat::Zstd),
+            ("a.zstd", ArchiveFormat::Zstd),
+            ("a.lz4", ArchiveFormat::Lz4),
+        ] {
+            assert_eq!(ArchiveFormat::detect(Path::new(name)), Some(format));
+        }
         assert_eq!(
             ArchiveFormat::detect(Path::new("g.gz")),
             Some(ArchiveFormat::Gz)
@@ -247,6 +271,8 @@ mod tests {
             ArchiveFormat::Gz,
             ArchiveFormat::Bz2,
             ArchiveFormat::Xz,
+            ArchiveFormat::Zstd,
+            ArchiveFormat::Lz4,
         ] {
             let cap = f.capabilities();
             assert!(

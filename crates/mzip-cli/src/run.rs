@@ -142,7 +142,8 @@ fn run_compress(args: &CompressArgs, launcher: &dyn UiLauncher) -> Result<(), Cl
         launcher.launch(&ui_args)?;
         return Ok(());
     }
-    let format = args.format.unwrap_or(ArchiveFormat::Zip);
+    let detected = args.output.as_deref().and_then(ArchiveFormat::detect);
+    let format = args.format.or(detected).unwrap_or(ArchiveFormat::Zip);
     let output = args
         .output
         .clone()
@@ -152,6 +153,18 @@ fn run_compress(args: &CompressArgs, launcher: &dyn UiLauncher) -> Result<(), Cl
         return Err(
             MzipError::UnsupportedFeature(format!("创建 {read_only}（仅支持读取）")).into(),
         );
+    }
+    if detected.is_some_and(|ext| ext != format) {
+        return Err(MzipError::UnsupportedFeature("输出扩展名与压缩格式不一致".into()).into());
+    }
+    if let Ok(dest) = output.canonicalize() {
+        if args
+            .inputs
+            .iter()
+            .any(|p| p.canonicalize().as_ref().ok() == Some(&dest))
+        {
+            return Err(MzipError::UnsupportedFeature("输出文件不能覆盖输入文件".into()).into());
+        }
     }
     let backend = backend_for(format);
     let options = CreateOptions {
@@ -253,12 +266,26 @@ fn backend_for(format: ArchiveFormat) -> &'static dyn ArchiveBackend {
         ArchiveFormat::Gz => &mzip_format_tar::GzBackend,
         ArchiveFormat::Bz2 => &mzip_format_tar::Bz2Backend,
         ArchiveFormat::Xz => &mzip_format_tar::XzBackend,
+        ArchiveFormat::Zstd => &mzip_format_tar::ZstdBackend,
+        ArchiveFormat::Lz4 => &mzip_format_tar::Lz4Backend,
     }
 }
 
 fn derive_output_path(input: &Path, format: ArchiveFormat) -> PathBuf {
     let mut output = input.to_path_buf();
-    output.set_extension(format.extensions()[0]);
+    if matches!(
+        format,
+        ArchiveFormat::Gz
+            | ArchiveFormat::Bz2
+            | ArchiveFormat::Xz
+            | ArchiveFormat::Zstd
+            | ArchiveFormat::Lz4
+    ) {
+        output.as_mut_os_string().push(".");
+        output.as_mut_os_string().push(format.extensions()[0]);
+    } else {
+        output.set_extension(format.extensions()[0]);
+    }
     output
 }
 
@@ -613,6 +640,61 @@ mod tests {
     }
 
     #[test]
+    fn output_extension_selects_stream_or_tar() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("sample.txt");
+        std::fs::write(&input, b"example").unwrap();
+        for ext in ["zst", "lz4", "tar.zst", "tar.lz4", "tzst"] {
+            let output = dir.path().join(format!("out.{ext}"));
+            let args = CompressArgs {
+                inputs: vec![input.clone()],
+                output: Some(output.clone()),
+                format: None,
+                level: mzip_core::CompressionLevel::Fast,
+                dialog: false,
+            };
+            run(cli(CliCommand::Compress(args))).unwrap();
+            let backend = backend_for(ArchiveFormat::detect(&output).unwrap());
+            backend.test(&output, &TaskContext::new()).unwrap();
+            let entries = backend.list(&output).unwrap();
+            assert_eq!(
+                entries[0].name,
+                if matches!(ext, "zst" | "lz4") {
+                    "out"
+                } else {
+                    "sample.txt"
+                }
+            );
+        }
+        assert_eq!(
+            derive_output_path(&input, ArchiveFormat::Zstd),
+            dir.path().join("sample.txt.zst")
+        );
+    }
+
+    #[test]
+    fn mismatched_format_and_input_replacement_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.zst");
+        let other = dir.path().join("existing.lz4");
+        for path in [&input, &other] {
+            std::fs::write(path, b"original").unwrap();
+            let args = CompressArgs {
+                inputs: vec![input.clone()],
+                output: Some(path.clone()),
+                format: Some(ArchiveFormat::Zstd),
+                level: mzip_core::CompressionLevel::Normal,
+                dialog: false,
+            };
+            assert!(matches!(
+                run(cli(CliCommand::Compress(args))),
+                Err(CliError::Task(MzipError::UnsupportedFeature(_)))
+            ));
+            assert_eq!(std::fs::read(path).unwrap(), b"original");
+        }
+    }
+
+    #[test]
     fn compress_validates_format_capability() {
         let input = std::env::current_exe().expect("测试二进制一定存在");
         let dir = tempfile::tempdir().expect("创建临时目录");
@@ -845,7 +927,7 @@ mod tests {
             [
                 "register-menu:false:false",
                 "unregister-menu:false:false",
-                "unregister-associations:zip,7z,tar,gz,bz2,xz,tgz,tbz,tbz2,txz,iso,udf,rar:false:false",
+                "unregister-associations:zip,7z,tar,gz,bz2,xz,zst,zstd,lz4,tgz,tbz,tbz2,txz,tzst,iso,udf,rar:false:false",
                 "unregister-uninstall:false:false",
             ]
         );

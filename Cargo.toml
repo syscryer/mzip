@@ -21,7 +21,6 @@ sevenz-rust2 = { version = "0.23" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-lzma-rs = "0.3"
 bzip2 = "0.6"
 
 [workspace.lints.rust]

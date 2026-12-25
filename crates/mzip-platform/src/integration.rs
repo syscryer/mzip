@@ -103,7 +103,8 @@ impl Default for ContextMenuOptions {
 #[must_use]
 pub fn default_archive_extensions() -> Vec<String> {
     [
-        "zip", "7z", "tar", "gz", "bz2", "xz", "tgz", "tbz", "tbz2", "txz", "iso", "udf", "rar",
+        "zip", "7z", "tar", "gz", "bz2", "xz", "zst", "zstd", "lz4", "tgz", "tbz", "tbz2", "txz",
+        "tzst", "iso", "udf", "rar",
     ]
     .map(str::to_string)
     .to_vec()
@@ -277,7 +278,7 @@ mod tests {
         let options = ContextMenuOptions::default();
         assert_eq!(options.actions, ShellAction::ALL.to_vec());
         assert_eq!(options.archive_extensions, default_archive_extensions());
-        assert_eq!(options.archive_extensions.len(), 13);
+        assert_eq!(options.archive_extensions.len(), 17);
         assert!(!options.machine_wide);
     }
 

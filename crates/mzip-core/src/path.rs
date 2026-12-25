@@ -116,11 +116,20 @@ pub fn ensure_no_symlink_ancestor(base: &Path, rel: &Path) -> Result<(), MzipErr
 pub fn output_dir(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let lower = name.to_ascii_lowercase();
-    let stem = [".tar.gz", ".tar.xz", ".tar.bz2", ".zip.001", ".7z.001"]
-        .iter()
-        .find_map(|suffix| lower.strip_suffix(suffix).map(|s| &name[..s.len()]))
-        .or_else(|| name.rsplit_once('.').map(|(s, _)| s))
-        .unwrap_or(&name);
+    let stem = [
+        ".tar.gz",
+        ".tar.xz",
+        ".tar.bz2",
+        ".tar.zst",
+        ".tar.zstd",
+        ".tar.lz4",
+        ".zip.001",
+        ".7z.001",
+    ]
+    .iter()
+    .find_map(|suffix| lower.strip_suffix(suffix).map(|s| &name[..s.len()]))
+    .or_else(|| name.rsplit_once('.').map(|(s, _)| s))
+    .unwrap_or(&name);
     let stem = stem.trim_end_matches([' ', '.']);
     let safe =
         if stem.is_empty() || sanitize_entry_path(stem).is_err() || stem.contains(['/', '\\']) {

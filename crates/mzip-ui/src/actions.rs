@@ -10,7 +10,41 @@ use std::fs;
 use std::time::Instant;
 use tempfile::TempDir;
 
-const EXT: [&str; 6] = ["zip", "7z", "tar", "tar.gz", "tar.bz2", "tar.xz"];
+// 组合扩展名优先匹配，避免把 .tar.zst 当作 .zst。
+const EXT: [&str; 13] = [
+    "zip", "7z", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "tar.lz4", "zst", "lz4", "gz",
+    "bz2", "xz",
+];
+const FIRST_STREAM: usize = 8;
+
+fn format_index(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    EXT.iter()
+        .position(|ext| lower.ends_with(&format!(".{ext}")))
+}
+
+fn output_name(text: &str, format: usize, inputs: &[PathBuf]) -> String {
+    let base = format_index(text).map_or(text, |old| &text[..text.len() - EXT[old].len() - 1]);
+    // 单流以去掉压缩后缀的名字解压，保留原文件的扩展名。
+    if let [file] = inputs {
+        let stem = file.with_extension("");
+        if Path::new(base) == stem || Path::new(base) == file {
+            // 名为 *.tar 的源文件追加 .zst 会被当成 TAR 组合流。
+            let name = if format >= FIRST_STREAM
+                && !file
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tar"))
+            {
+                file
+            } else {
+                &stem
+            };
+            return format!("{}.{}", name.display(), EXT[format]);
+        }
+    }
+    format!("{base}.{}", EXT[format])
+}
+
 #[derive(Clone)]
 pub enum Op {
     Load(Navigation),
@@ -282,6 +316,7 @@ pub struct Dialog {
     encrypt: bool,
     retry: bool,
     extract_password: bool,
+    single_file: bool,
     pending_focus: bool,
 }
 impl Dialog {
@@ -316,18 +351,15 @@ impl Dialog {
         field.focus_handle(cx).focus(w, cx);
     }
 
+    pub fn format_available(&self, index: usize) -> bool {
+        index < FIRST_STREAM || self.single_file
+    }
+
     pub fn set_extension(&self, cx: &mut App) {
         let text = self.value.read(cx).text();
-        let lower = text.to_ascii_lowercase();
-        let base = EXT
-            .iter()
-            .find_map(|ext| {
-                lower
-                    .strip_suffix(&format!(".{ext}"))
-                    .map(|s| &text[..s.len()])
-            })
-            .unwrap_or(&text);
-        set(&self.value, format!("{base}.{}", EXT[self.format]), cx);
+        if let Op::Create(inputs) = &self.request.op {
+            set(&self.value, output_name(&text, self.format, inputs), cx);
+        }
     }
 }
 impl Mzip {
@@ -494,10 +526,7 @@ impl Mzip {
         );
         let secret = TextInput::new("密码", true, cx);
         let text = request.target.to_string_lossy().to_string();
-        let format = EXT
-            .iter()
-            .position(|ext| text.to_lowercase().ends_with(&format!(".{ext}")))
-            .unwrap_or(0);
+        let format = format_index(&text).unwrap_or(0);
         set(&value, text, cx);
         if !retry {
             set(&secret, request.password.clone().unwrap_or_default(), cx);
@@ -505,6 +534,8 @@ impl Mzip {
         let extract_password = request.needs_extract_password(self.tab());
         self.dialog = Some(Dialog {
             extract_password,
+            single_file: matches!(&request.op, Op::Create(inputs)
+                if matches!(inputs.as_slice(), [file] if file.is_file())),
             format,
             level: 2,
             overwrite: request.policy,
@@ -604,10 +635,7 @@ impl Mzip {
                     opts.comment = Some(comment);
                 }
                 if let Op::Create(_) = &req.op {
-                    if !value
-                        .to_lowercase()
-                        .ends_with(&format!(".{}", EXT[d.format]))
-                    {
+                    if format_index(&value) != Some(d.format) {
                         self.message = Some("文件后缀和压缩格式不一致".into());
                         return;
                     }
@@ -1400,13 +1428,34 @@ mod tests {
         }
     }
     #[test]
+    fn stream_creation_preserves_name_and_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("文档.txt");
+        fs::write(&input, "内容").unwrap();
+        let inputs = vec![input];
+        let zip = tmp.path().join("文档.zip");
+        for (i, ext) in EXT.iter().enumerate().skip(super::FIRST_STREAM) {
+            let name = super::output_name(&zip.to_string_lossy(), i, &inputs);
+            assert_eq!(super::format_index(&name), Some(i));
+            assert_eq!(Path::new(&name), tmp.path().join(format!("文档.txt.{ext}")));
+            assert_eq!(Path::new(&super::output_name(&name, 0, &inputs)), zip);
+            let path = PathBuf::from(name);
+            let mut r = request(&path);
+            r.target.clone_from(&path);
+            r.op = Op::Create(inputs.clone());
+            r.run(&TaskContext::new()).unwrap();
+            let tab = Tab::load(path, None, super::NameEncoding::Auto).unwrap();
+            assert_eq!(tab.files[0].name, "文档.txt");
+        }
+    }
+    #[test]
     fn create_list_test_and_extract_selected() {
         let tmp = tempfile::tempdir().unwrap();
         let a = tmp.path().join("文档.txt");
         let b = tmp.path().join("other.txt");
         fs::write(&a, "保留").unwrap();
         fs::write(&b, "跳过").unwrap();
-        for ext in EXT {
+        for &ext in &EXT[..super::FIRST_STREAM] {
             let path = tmp.path().join(format!("sample.{ext}"));
             let ctx = TaskContext::new();
             let mut r = request(&path);

@@ -20,6 +20,8 @@ pub fn backend_for(path: &Path) -> Option<&'static dyn ArchiveBackend> {
         Some(ArchiveFormat::Gz) => Some(&mzip_format_tar::GzBackend),
         Some(ArchiveFormat::Bz2) => Some(&mzip_format_tar::Bz2Backend),
         Some(ArchiveFormat::Xz) => Some(&mzip_format_tar::XzBackend),
+        Some(ArchiveFormat::Zstd) => Some(&mzip_format_tar::ZstdBackend),
+        Some(ArchiveFormat::Lz4) => Some(&mzip_format_tar::Lz4Backend),
         None => None,
     }
 }
@@ -62,6 +64,12 @@ mod tests {
             "x.bz2",
             "y.gz",
             "z.xz",
+            "x.zst",
+            "x.zstd",
+            "x.lz4",
+            "x.tar.zst",
+            "x.tzst",
+            "x.tar.lz4",
         ] {
             assert!(backend_for(Path::new(name)).is_some());
         }

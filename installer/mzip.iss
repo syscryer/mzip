@@ -11,7 +11,7 @@
 #define AppPublisher "mzip project"
 #define AppExeName "mzip-ui.exe"
 #define CliExeName "mzip.exe"
-#define ArchiveExtensions "zip 7z tar gz bz2 xz tgz tbz tbz2 txz iso udf rar"
+#define ArchiveExtensions "zip 7z tar gz bz2 xz zst zstd lz4 tgz tbz tbz2 txz tzst iso udf rar"
 
 #ifdef MzipSignedDir
   #define BinDir MzipSignedDir

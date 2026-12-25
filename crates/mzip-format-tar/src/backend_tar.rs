@@ -1,4 +1,4 @@
-//! [`ArchiveBackend`] 的 TAR 实现：明文与 gzip/bzip2/xz 组合流的
+//! [`ArchiveBackend`] 的 TAR 实现：明文与 gzip/bzip2/xz/Zstandard/LZ4 组合流的
 //! 创建、列举、解压与完整性测试。
 
 use std::fs;
@@ -19,7 +19,7 @@ use crate::util::{
     remap_read_error, rename_into_place, resolve_collision, sync_and_replace,
 };
 
-/// TAR 后端：`.tar` 及 `.tar.gz/.tgz`、`.tar.bz2/.tbz/.tbz2`、`.tar.xz/.txz`
+/// TAR 后端：`.tar` 及 `.tar.gz/.tgz`、`.tar.bz2/.tbz/.tbz2`、`.tar.xz/.txz/.tar.zst/.tar.zstd/.tzst/.tar.lz4`
 /// 组合流（按扩展名选择解码/编码器）。
 #[derive(Debug, Default)]
 pub struct TarBackend;
@@ -135,7 +135,7 @@ impl ArchiveBackend for TarBackend {
                         &mut summary,
                         &mut created_dirs,
                         &mut bytes_done,
-                        (codec == Codec::Xz).then_some(&mut pending),
+                        codec.verify_before_publish().then_some(&mut pending),
                     )?;
                 }
                 Ok(())
@@ -393,7 +393,7 @@ fn extract_one<R: Read>(
     Ok(())
 }
 
-// XZ 尾部校验成功后才发布选中的文件，失败由 TempPath 自动清理。
+// 压缩流尾部校验成功后才发布选中的文件，失败由 TempPath 自动清理。
 enum Pending {
     File {
         name: String,

@@ -97,7 +97,7 @@ pub(crate) struct CompressArgs {
     pub(crate) inputs: Vec<PathBuf>,
     /// 输出路径；`None` 表示按首个输入派生，或由界面弹窗选择。
     pub(crate) output: Option<PathBuf>,
-    /// 目标格式；`None` 默认 ZIP。
+    /// 目标格式，省略时按输出扩展名选择，`None` 默认 ZIP。
     pub(crate) format: Option<ArchiveFormat>,
     /// 压缩等级（默认标准）。
     pub(crate) level: CompressionLevel,
@@ -295,6 +295,7 @@ fn parse_compress(parser: &mut Parser) -> Result<Command, ParseError> {
     let mut inputs = Vec::new();
     let mut output = None;
     let mut format = None;
+    let mut tar_suffix = None;
     let mut level = CompressionLevel::Normal;
     let mut dialog = false;
     while let Some(token) = parser.next_os() {
@@ -305,7 +306,11 @@ fn parse_compress(parser: &mut Parser) -> Result<Command, ParseError> {
                     output = Some(PathBuf::from(value));
                 }
                 "-f" | "--format" => {
-                    format = Some(parse_format(&parser.value_str("--format")?)?);
+                    let value = parser.value_str("--format")?.to_ascii_lowercase();
+                    let selected = parse_format(&value)?;
+                    tar_suffix =
+                        (selected == ArchiveFormat::Tar && value != "tar").then_some(value);
+                    format = Some(selected);
                 }
                 "-l" | "--level" => {
                     level = parse_level(&parser.value_str("--level")?)?;
@@ -325,6 +330,16 @@ fn parse_compress(parser: &mut Parser) -> Result<Command, ParseError> {
     }
     if dialog && output.is_some() {
         return Err(ParseError::new("--dialog 与 --output 互斥"));
+    }
+    if let Some(suffix) = tar_suffix.filter(|_| !dialog) {
+        let path = output.get_or_insert_with(|| inputs[0].with_extension(&suffix));
+        if !path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(&format!(".{suffix}"))
+        {
+            return Err(ParseError::new(format!("输出文件应以 .{suffix} 结尾")));
+        }
     }
     Ok(Command::Compress(CompressArgs {
         inputs,
@@ -500,9 +515,19 @@ fn parse_overwrite(value: &str) -> Result<OverwritePolicy, ParseError> {
 }
 
 fn parse_format(value: &str) -> Result<ArchiveFormat, ParseError> {
+    if matches!(
+        value,
+        "tar.gz" | "tar.bz2" | "tar.xz" | "tar.zst" | "tar.zstd" | "tar.lz4"
+    ) {
+        return Ok(ArchiveFormat::Tar);
+    }
     ArchiveFormat::from_extension(value)
         .filter(|format| format.capabilities().can_create)
-        .ok_or_else(|| ParseError::new(format!("无效的格式：{value}（可选 zip/7z/tar/gz/bz2/xz）")))
+        .ok_or_else(|| {
+            ParseError::new(format!(
+                "无效的格式：{value}（可选 zip/7z/tar/gz/bz2/xz/zst/zstd/lz4 或 TAR 组合）"
+            ))
+        })
 }
 
 fn parse_level(value: &str) -> Result<CompressionLevel, ParseError> {
@@ -594,7 +619,9 @@ pub(crate) fn usage() -> String {
         String::new(),
         "compress 选项：".to_string(),
         "  -o, --output <文件>    输出压缩包路径（默认按首个输入派生）".to_string(),
-        "  -f, --format <格式>    zip|7z|tar|gz|bz2|xz（默认 zip）".to_string(),
+        "  -f, --format <格式>    zip|7z|tar|gz|bz2|xz|zst|zstd|lz4".to_string(),
+        "                         或 tar.gz|tar.bz2|tar.xz|tar.zst|tar.lz4".to_string(),
+        "                         省略时按输出扩展名选择，默认 zip".to_string(),
         "  -l, --level <等级>     store|fast|normal|max（默认 normal）".to_string(),
         "      --dialog           弹出压缩选项窗口（需主界面）".to_string(),
         String::new(),
@@ -715,6 +742,23 @@ mod tests {
             parse_err(&["extract", "--overwrite", "nope", "a.zip"])
                 .message()
                 .contains("覆盖策略")
+        );
+    }
+
+    #[test]
+    fn compressed_tar_suffix_is_preserved() {
+        for suffix in ["tar.zst", "tar.zstd", "tzst", "tar.lz4", "tgz", "txz"] {
+            let Command::Compress(args) = parse_ok(&["compress", "-f", suffix, "docs"]).command
+            else {
+                panic!()
+            };
+            assert_eq!(args.format, Some(ArchiveFormat::Tar));
+            assert_eq!(args.output, Some(PathBuf::from(format!("docs.{suffix}"))));
+        }
+        assert!(
+            parse_err(&["compress", "-f", "tar.zst", "-o", "out.tar.lz4", "docs"])
+                .message()
+                .contains("tar.zst")
         );
     }
 

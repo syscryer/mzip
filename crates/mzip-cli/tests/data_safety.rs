@@ -15,6 +15,10 @@ fn failed_archive_replacement_keeps_existing_bytes_for_every_backend() {
         ("gz", &mzip_format_tar::GzBackend),
         ("bz2", &mzip_format_tar::Bz2Backend),
         ("xz", &mzip_format_tar::XzBackend),
+        ("zst", &mzip_format_tar::ZstdBackend),
+        ("lz4", &mzip_format_tar::Lz4Backend),
+        ("tar.zst", &mzip_format_tar::TarBackend),
+        ("tar.lz4", &mzip_format_tar::TarBackend),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("input.txt");

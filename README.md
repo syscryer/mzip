@@ -10,7 +10,7 @@
 
 </div>
 
-mzip 提供 GPUI 桌面界面和命令行工具。当前源码支持 Windows 资源管理器右键菜单、macOS Finder 快速操作和 Linux 文件管理器菜单。压缩和解压由程序内置的 Rust 后端完成，无需安装其他压缩软件。
+mzip 提供 GPUI 桌面界面和命令行工具。当前源码支持 Windows 资源管理器右键菜单、macOS Finder 快速操作和 Linux 文件管理器菜单。压缩和解压由程序内置的后端完成，无需安装其他压缩软件。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/browse-dark.png">
@@ -47,7 +47,7 @@ mzip 提供 GPUI 桌面界面和命令行工具。当前源码支持 Windows 资
 
 ## 格式支持
 
-下表中的格式均支持浏览、测试和解压。「编辑」包括向已有归档追加文件、重命名和删除条目。
+下表对应当前源码，均支持浏览、测试和解压。Zstandard、LZ4 和桌面版单文件压缩为未发布功能，v0.1.2 尚未包含。「编辑」包括向已有归档追加文件、重命名和删除条目。
 
 | 格式 | 可打开的扩展名 | 创建 | 编辑 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -58,7 +58,12 @@ mzip 提供 GPUI 桌面界面和命令行工具。当前源码支持 Windows 资
 | TAR + Gzip | `.tar.gz`、`.tgz` | 桌面版、命令行 | 不支持 | 桌面版生成 `.tar.gz` |
 | TAR + Bzip2 | `.tar.bz2`、`.tbz`、`.tbz2` | 桌面版、命令行 | 不支持 | 桌面版生成 `.tar.bz2` |
 | TAR + XZ | `.tar.xz`、`.txz` | 桌面版、命令行 | 不支持 | 桌面版生成 `.tar.xz` |
-| Gzip / Bzip2 / XZ | `.gz`、`.bz2`、`.xz` | 仅命令行 | 不支持 | 每次压缩一个文件。打包目录时请选择上面的 TAR 组合格式 |
+| TAR + Zstandard | `.tar.zst`、`.tar.zstd`、`.tzst` | 桌面版、命令行 | 不支持 | 桌面版生成 `.tar.zst` |
+| TAR + LZ4 | `.tar.lz4` | 桌面版、命令行 | 不支持 | 使用标准 LZ4 帧 |
+| Zstandard / LZ4 | `.zst`、`.zstd`、`.lz4` | 桌面版、命令行 | 不支持 | 单文件，支持连续多帧 |
+| Gzip / Bzip2 / XZ | `.gz`、`.bz2`、`.xz` | 桌面版、命令行 | 不支持 | 单文件 |
+
+在压缩窗口只选一个普通文件时，可以直接选 Zstandard、LZ4、Gzip、Bzip2 或 XZ。解压时会去掉最后一个压缩后缀，例如 `notes.txt.zst` 还原为 `notes.txt`。选中目录或多个文件时，请选 TAR.ZST、TAR.LZ4 等打包格式。
 | ISO / UDF 光盘镜像 | `.iso`、`.udf` | 不支持 | 不支持 | 可提取 ISO 9660、Joliet、Rock Ridge 和受支持的 UDF 文件系统中的文件 |
 
 ### 分卷、密码和文件名
@@ -113,12 +118,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File installer\build-release.
 
 ## 命令行示例
 
-完成 Release 构建后，在仓库根目录把 README 压缩到构建目录，测试完整性并解压到单独的目录。
+完成 Release 构建后，在仓库根目录运行以下示例。省略 `-f` 时，命令行会按 `-o` 的扩展名选择格式，未指定输出路径或无法识别后缀时默认 ZIP。
 
 ```powershell
 .\target\release\mzip.exe compress -f zip -o target\sample.zip README.md
 .\target\release\mzip.exe test target\sample.zip
 .\target\release\mzip.exe extract -d target\sample-out target\sample.zip
+.\target\release\mzip.exe compress -o target\docs.tar.zst docs
+.\target\release\mzip.exe compress -o target\README.md.lz4 README.md
 .\target\release\mzip.exe --help
 ```
 

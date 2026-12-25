@@ -27,7 +27,7 @@ const PAGES: [(&str, &str, &str); 11] = [
     (
         "link",
         "集成",
-        "默认应用 文件关联 zip 7z rar iso udf tar gz bz2 xz",
+        "默认应用 文件关联 zip 7z rar iso udf tar gz bz2 xz zst zstd tzst lz4",
     ),
     ("info", "关于与更新", "版本 mzip gpui"),
 ];
@@ -79,7 +79,21 @@ impl Choice {
             Self::Overwrite => &["自动重命名", "跳过", "覆盖"],
             Self::Temp => &["系统临时目录", "压缩包所在目录", "自定义目录…"],
             Self::Level => &["仅存储", "快速", "标准", "最大"],
-            Self::Format => &["ZIP", "7z", "TAR", "TAR.GZ", "TAR.BZ2", "TAR.XZ"],
+            Self::Format => &[
+                "ZIP",
+                "7z",
+                "TAR",
+                "TAR.GZ",
+                "TAR.BZ2",
+                "TAR.XZ",
+                "TAR.ZST",
+                "TAR.LZ4",
+                "Zstandard (.zst)",
+                "LZ4",
+                "Gzip",
+                "Bzip2",
+                "XZ",
+            ],
             Self::Main(_) => &[],
             Self::Commands => &[
                 "打开",
@@ -277,6 +291,9 @@ impl Mzip {
                 labels
                     .enumerate()
                     .filter(|(i, _)| match ch {
+                        Choice::Format => {
+                            self.dialog.as_ref().is_some_and(|d| d.format_available(*i))
+                        }
                         Choice::Commands => self.available(*i),
                         Choice::Main(g) => self.menu_available(g, *i),
                         _ => true,
@@ -986,7 +1003,7 @@ impl Mzip {
                 .child(self.setting(
                     "",
                     "归档格式",
-                    "ZIP、7z、TAR、GZ、BZ2、XZ、ISO、UDF、RAR",
+                    "ZIP、7z、TAR、GZ、BZ2、XZ、Zstandard、LZ4、ISO、UDF、RAR",
                     div(),
                 )),
         };

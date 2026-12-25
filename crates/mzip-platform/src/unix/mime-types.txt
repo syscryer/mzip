@@ -8,6 +8,10 @@ txz application/x-xz-compressed-tar
 gz application/gzip application/x-gzip
 bz2 application/x-bzip2 application/x-bzip
 xz application/x-xz
+zst application/zstd
+zstd application/x-zstd
+tzst application/x-zstd-compressed-tar
+lz4 application/x-lz4 application/x-lz4-compressed-tar
 rar application/vnd.rar application/x-rar application/x-rar-compressed
 iso application/vnd.efi.iso application/x-iso9660-image application/x-cd-image
 udf application/x-udf
