@@ -63,6 +63,54 @@ fn joliet_and_udf_unicode_paths_and_partial_extraction() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn hdiutil_iso_with_and_without_joliet() {
+    for joliet in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("src");
+        let name = if joliet {
+            "文档/说明 文件.txt"
+        } else {
+            "HELLO.TXT"
+        };
+        fs::create_dir_all(input.join(name).parent().unwrap()).unwrap();
+        fs::write(input.join(name), "中文内容").unwrap();
+        let path = dir.path().join("disc.iso");
+        let mut command = std::process::Command::new("hdiutil");
+        command.args(["makehybrid", "-iso", "-quiet"]);
+        if joliet {
+            command.arg("-joliet");
+        }
+        assert!(
+            command
+                .arg("-o")
+                .arg(&path)
+                .arg(&input)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let ctx = TaskContext::new();
+        assert!(Iso.list(&path).unwrap().iter().any(|e| e.name == name));
+        Iso.test(&path, &ctx).unwrap();
+        let out = dir.path().join("out");
+        Iso.extract(&path, &out, &ExtractOptions::default(), &ctx)
+            .unwrap();
+        assert_eq!(fs::read(out.join(name)).unwrap(), "中文内容".as_bytes());
+
+        // 即使是 Apple 镜像，也不能把缺失的数据区当成可用镜像。
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(18 * 2048)
+            .unwrap();
+        assert!(Iso.test(&path, &ctx).is_err());
+    }
+}
+
 #[test]
 fn cancel_and_limits_keep_old_file_without_temporary_artifacts() {
     let dir = tempfile::tempdir().unwrap();

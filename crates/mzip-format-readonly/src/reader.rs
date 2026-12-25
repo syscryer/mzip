@@ -43,6 +43,44 @@ fn invalid(path: &Path, message: impl Into<String>) -> MzipError {
     }
 }
 
+fn is_apple_iso(file: &mut File) -> io::Result<bool> {
+    // 与 libmkiso 的卷描述符扫描范围一致。主卷前可能有启动记录。
+    file.seek(SeekFrom::Start(16 * 2048))?;
+    let mut descriptor = [0; 2048];
+    for _ in 16..80 {
+        file.read_exact(&mut descriptor)?;
+        if &descriptor[1..7] != b"CD001\x01" || descriptor[0] == 255 {
+            break;
+        }
+        if descriptor[0] == 1 {
+            return Ok(descriptor[8..40].starts_with(b"APPLE INC., TYPE: 0002"));
+        }
+    }
+    Ok(false)
+}
+
+fn open_iso(mut file: File) -> Result<IsoReader<BufReader<File>>, libmkiso::IsoError> {
+    let open = |file, namespace| {
+        IsoReader::open_with_options(
+            BufReader::new(file),
+            IsoReadOptions {
+                namespace,
+                ..Default::default()
+            },
+        )
+    };
+    // hdiutil 的 AA 字段使用版本 2，libmkiso 0.1.5 的 SUSP 解析器只接受版本 1。
+    // 仅在该错误下改读 Joliet 或主目录，保留原有的目录校验和资源限制。
+    match open(file.try_clone()?, IsoNamespace::PreferRockRidge) {
+        Err(libmkiso::IsoError::Malformed(reason))
+            if reason == "invalid SUSP length or version" && is_apple_iso(&mut file)? =>
+        {
+            open(file, IsoNamespace::PreferJoliet)
+        }
+        result => result,
+    }
+}
+
 fn rar_error(path: &Path, error: rar_reader::Error) -> MzipError {
     use rar_reader::{Error, Unsupported};
     match error {
@@ -107,11 +145,7 @@ impl Reader {
             Ok(udf) => return Ok(Self::Udf(Box::new(udf))),
             Err(e) => e,
         };
-        let options = IsoReadOptions {
-            namespace: IsoNamespace::PreferRockRidge,
-            ..Default::default()
-        };
-        IsoReader::open_with_options(BufReader::new(file), options)
+        open_iso(file)
             .map(|iso| Self::Iso(Box::new(iso)))
             .map_err(|e| match e {
                 libmkiso::IsoError::ResourceLimit(reason) => MzipError::LimitExceeded {
